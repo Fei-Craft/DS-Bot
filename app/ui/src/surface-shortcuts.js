@@ -1,28 +1,10 @@
 // Layered Cmd/Ctrl+W (close active overlay/tab/panel) and Cmd/Ctrl+R (refresh active panel/browser)
 // dispatcher shared by window keydown listeners and Electron's macOS File/View menu IPC.
-import { isImeComposing } from '../../../ds-bot/src/client/enter-key.js'
+import { isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, sideAppCloseTabKey, sideAppVisibleWorkspaceTab } from './side-app-tab-keys.js'
+
+export { isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent }
 
 const CLASSIC_BROWSER_OWNER = 'classic'
-
-function matchesLetter(event, letter, fallbackCode) {
-  const key = typeof event.key === 'string' ? event.key.toLowerCase() : ''
-  if (/^[a-z]$/.test(key)) return key === letter
-  return event.code === fallbackCode
-}
-
-function hasPlainMod(event, mac) {
-  if (!event || event.defaultPrevented || event.repeat || isImeComposing(event)) return false
-  if (event.altKey || event.shiftKey) return false
-  return mac ? (Boolean(event.metaKey) && !event.ctrlKey) : (Boolean(event.ctrlKey) && !event.metaKey)
-}
-
-export function isSurfaceCloseKeyEvent(event, mac) {
-  return hasPlainMod(event, mac) && matchesLetter(event, 'w', 'KeyW')
-}
-
-export function isSurfaceReloadKeyEvent(event, mac) {
-  return hasPlainMod(event, mac) && matchesLetter(event, 'r', 'KeyR')
-}
 
 function browserOwnerOf(uiSnap, rosterSnap, surfaceMode) {
   if (!uiSnap?.details) return null
@@ -30,21 +12,18 @@ function browserOwnerOf(uiSnap, rosterSnap, surfaceMode) {
   return rosterSnap?.byId?.[uiSnap.details]?.id ?? uiSnap.details
 }
 
+const MODAL_FLAGS = 'shortcuts,palette,groupSearch,releaseNotes,announcements,memory,settings,newChat,exchange,signIn,inbox'.split(',')
+
 function closeTopUiModal(uiSnap, actions) {
   if (!uiSnap || !actions) return false
   // Mirrors z-index stacking in resolveActiveModal:
   // shortcuts > palette / groupSearch > releaseNotes > memory > settings > dialogs > inbox.
-  if (uiSnap.shortcuts) { actions.closeShortcuts?.(); return true }
-  if (uiSnap.palette) { actions.closePalette?.(); return true }
-  if (uiSnap.groupSearch) { actions.closeGroupSearch?.(); return true }
-  if (uiSnap.releaseNotes) { actions.closeReleaseNotes?.(); return true }
-  if (uiSnap.announcements) { actions.closeAnnouncements?.(); return true }
-  if (uiSnap.memory) { actions.closeMemory?.(); return true }
-  if (uiSnap.settings) { actions.closeSettings?.(); return true }
-  if (uiSnap.newChat) { (actions.closeNewChat ?? actions.closeOverlay)?.(); return true }
-  if (uiSnap.exchange) { (actions.closeExchange ?? actions.closeOverlay)?.(); return true }
-  if (uiSnap.signIn) { actions.closeSignIn?.(); return true }
-  if (uiSnap.inbox) { actions.closeInbox?.(); return true }
+  for (const flag of MODAL_FLAGS) {
+    if (!uiSnap[flag]) continue
+    const close = actions[`close${flag[0].toUpperCase()}${flag.slice(1)}`] ?? (flag === 'newChat' || flag === 'exchange' ? actions.closeOverlay : undefined)
+    close?.()
+    return true
+  }
   return false
 }
 
@@ -55,6 +34,7 @@ function closeTopUiModal(uiSnap, actions) {
  * and `false` when nothing closable is open so macOS can close/hide the window as usual.
  */
 export function closeActiveSurface({
+  fromSideApp = false,
   uiSnap,
   rosterSnap,
   surfaceMode = 'bot',
@@ -65,43 +45,33 @@ export function closeActiveSurface({
   closeActivePanelTab,
   isRecording,
 } = {}) {
-  if (isRecording?.() === true) return true
-  if (closeTopOverlay?.() === true) return true
-  if (closeTopUiModal(uiSnap, actions)) return true
+  // The separate window must not dismiss the team window's overlay, modal, or
+  // shortcut recording; those belong to the main window. It still closes its own
+  // workspace tab, browser tab, or panel, and only then falls back to window close.
+  if (!fromSideApp) {
+    if (isRecording?.() === true) return true
+    if (closeTopOverlay?.() === true) return true
+    if (closeTopUiModal(uiSnap, actions)) return true
+  }
 
   if (uiSnap?.details) {
+    const { details, view, worker, fileTab, side, rightPanel } = uiSnap
     // The strip closes its own tab and goes back to the one used before it.
-    const onTerminal = uiSnap.view === 'workspace' && uiSnap.rightPanel?.tab === 'terminal'
-    const expectedKey = uiSnap.view === 'workspace' && uiSnap.rightPanel?.tab ? `ws:${uiSnap.rightPanel.tab}` : undefined
-    if (!onTerminal && closeActivePanelTab?.(expectedKey) === true) return true
-    if (uiSnap.view === 'workspace') {
-      const tab = uiSnap.rightPanel?.tab
-      if (tab === 'terminal') {
-        const result = closeActiveTerminal?.()
-        if (result === 'closed-subtab' || closeActivePanelTab?.('ws:terminal') === true) return true
-        actions?.closeWorkspaceTab?.('terminal')
-        return true
-      }
-      if (tab) {
-        actions?.closeWorkspaceTab?.(tab)
-        return true
-      }
-      actions?.closePanel?.()
-      return true
-    }
-    if (uiSnap.view === 'side') {
-      if (uiSnap.side) void actions?.closeSideChat?.(uiSnap.side)
+    const wsTab = view === 'workspace' ? (fromSideApp ? sideAppVisibleWorkspaceTab(rightPanel) : rightPanel?.tab) : undefined
+    const onTerminal = view === 'workspace' && wsTab === 'terminal'
+    const browserOwner = view === 'browser' ? browserOwnerOf(uiSnap, rosterSnap, surfaceMode) : null
+    const browserTab = browserOwner ? browserTabsSnap?.[browserOwner]?.active : null
+    const expectedKey = sideAppCloseTabKey({ view, worker, fileTab, wsTab, browserTab })
+    if (!onTerminal && (!fromSideApp || expectedKey !== null) && closeActivePanelTab?.(expectedKey ?? undefined, details) === true) return true
+    if (view === 'workspace') {
+      if (wsTab === 'terminal') {
+        if (closeActiveTerminal?.() !== 'closed-subtab' && closeActivePanelTab?.('ws:terminal', details) !== true) actions?.closeWorkspaceTab?.('terminal')
+      } else if (wsTab) actions?.closeWorkspaceTab?.(wsTab)
       else actions?.closePanel?.()
-      return true
-    }
-    if (uiSnap.view === 'browser') {
-      const ownerId = browserOwnerOf(uiSnap, rosterSnap, surfaceMode)
-      const activeTab = ownerId ? browserTabsSnap?.[ownerId]?.active : null
-      if (ownerId && activeTab) void actions?.browserCloseTab?.(ownerId, activeTab)
-      else actions?.closePanel?.()
-      return true
-    }
-    actions?.closePanel?.()
+    } else if (view === 'side' && !fromSideApp && side) void actions?.closeSideChat?.(side)
+    else if (view === 'worker' && worker && typeof actions?.closeWorker === 'function') actions.closeWorker(details, worker)
+    else if (view === 'browser' && browserOwner && browserTab) void actions?.browserCloseTab?.(browserOwner, browserTab)
+    else actions?.closePanel?.()
     return true
   }
 
@@ -115,6 +85,7 @@ export function closeActiveSurface({
  */
 export function reloadActiveSurface({
   fromBrowserView = false,
+  fromSideApp = false,
   inRightPanel = false,
   modal = null,
   uiSnap,
@@ -125,10 +96,10 @@ export function reloadActiveSurface({
   triggerWorkspaceRefresh,
   isRecording,
 } = {}) {
-  if (isRecording?.() === true) return true
-  if (modal && !fromBrowserView) return false
+  if (!fromSideApp && isRecording?.() === true) return true
+  if (modal && !fromBrowserView && !fromSideApp) return false
   if (!uiSnap?.details) return false
-  if (!fromBrowserView && !inRightPanel) return false
+  if (!fromBrowserView && !fromSideApp && !inRightPanel) return false
 
   if (uiSnap.view === 'browser') {
     const ownerId = browserOwnerOf(uiSnap, rosterSnap, surfaceMode)

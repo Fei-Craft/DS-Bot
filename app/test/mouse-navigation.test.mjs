@@ -120,6 +120,17 @@ test('BotViews tracks focused and visible-at-point state accurately for mouse si
   entry.view.webContents.setFocused(true)
   assert.equal(views.navigateActiveView('back', { x: 100, y: 200 }), true)
   assert.deepEqual(entry.view.webContents.navigated, ['back', 'forward', 'back'])
+  views.setSideWindow(() => ({ ...fakeWindow, contentView: { addChildView() {}, removeChildView() {} } }))
+  const side = views.create(BOT, { url: 'https://example.com', tabId: 'side-tab' })
+  views.place('side-tab', { left: 400, top: 80, width: 420, height: 600 }, true, 'side')
+  side.view.webContents.canGoBackFlag = true
+  assert.equal(views.navigateActiveView('back', { x: 500, y: 200 }, 'side'), true)
+  assert.deepEqual(side.view.webContents.navigated, ['back'])
+  assert.deepEqual(entry.view.webContents.navigated, ['back', 'forward', 'back'], 'the overlapping view in main was ignored')
+  assert.equal(views.navigateActiveView('back', null, 'side'), false, 'the focused main view is not a side fallback')
+  side.view.webContents.setFocused(true)
+  assert.equal(views.navigateActiveView('back', null, 'side'), true)
+  assert.deepEqual(side.view.webContents.navigated, ['back', 'back'])
 })
 
 test('createTeam session history navigates across Bots, rooms, Inbox, Classic mode, part rollovers, and deleted chats', async () => {

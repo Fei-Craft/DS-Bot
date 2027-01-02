@@ -10,6 +10,8 @@ export const STORAGE = Object.freeze({
   agentSessions: 'ds-bot:agent-sessions',
   agentForks: 'ds-bot:pending-agent-forks',
   browserWidth: 'ds-bot:browser-width',
+  drawerWidth: 'ds-bot:drawer-width',
+  workbenchChat: 'ds-bot:workbench-chat',
   sideApps: 'ds-bot:side-apps',
   panelTabs: 'ds-bot:panel-tabs',
   browserImportSource: 'ds-bot:browser-import-source',

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { activeTabKey, arrange, listPanelTabs, mergeOrder, moveKey, tabAfterClose } from '../src/client/panel-tabs.js'
+import { activeTabKey, arrange, listPanelTabs, mergeOrder, moveKey, orderOf, saveOrder, tabAfterClose } from '../src/client/panel-tabs.js'
+import { STORAGE } from '../src/client/storage.js'
 import { createTeamStore } from '../src/client/team-core/store.js'
 
 const calls = []
@@ -98,4 +99,27 @@ test('a closed panel keeps its tabs per Bot, clears stale snapshots on open-pane
   close()
   ui.set(state => ({ ...state, details: 'b1-part2' }))
   assert.equal(ui.getSnapshot().rightPanel, null)
+})
+
+test('tab order refreshes from localStorage across renderers and merges without clobbering other chats', () => {
+  const prevStorage = globalThis.localStorage
+  const backing = new Map()
+  globalThis.localStorage = {
+    getItem: key => (backing.has(key) ? backing.get(key) : null),
+    setItem: (key, value) => { backing.set(key, String(value)) },
+  }
+  try {
+    saveOrder('b1', ['ws:files', 'worker:w1'])
+    assert.deepEqual(orderOf('b1'), ['ws:files', 'worker:w1'])
+    // Simulate a separate Side App renderer reordering b1's tabs directly in shared localStorage.
+    backing.set(STORAGE.panelTabs, JSON.stringify({ b1: ['worker:w1', 'ws:files'] }))
+    assert.deepEqual(orderOf('b1'), ['worker:w1', 'ws:files'], 'switching back must observe detached reorder')
+    // Editing another chat in the main window must merge against the latest stored map.
+    saveOrder('b2', ['ws:terminal'])
+    const stored = JSON.parse(backing.get(STORAGE.panelTabs))
+    assert.deepEqual(stored.b1, ['worker:w1', 'ws:files'])
+    assert.deepEqual(stored.b2, ['ws:terminal'])
+  } finally {
+    globalThis.localStorage = prevStorage
+  }
 })

@@ -19,6 +19,12 @@ test('a build for the architecture of this Node goes on', async () => {
     beforePack({ arch: Arch[process.arch], electronPlatformName: process.platform, packager }, async () => {}, () => false),
     /ui\/dist\/index\.html.*missing/,
   )
+  // The Side App window's page is built after the main one; a package without it would
+  // open an empty window.
+  await assert.rejects(
+    beforePack({ arch: Arch[process.arch], electronPlatformName: process.platform, packager }, async () => {}, file => file.endsWith('index.html')),
+    /ui\/dist\/side-app\.html.*missing/,
+  )
 })
 
 test('a build for another architecture stops and says where to build it', async () => {

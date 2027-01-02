@@ -24,7 +24,8 @@ import { usePanelTabDrag } from './panel-tab-drag.js'
 import { DETAILS_KEY, activeTabKey, arrange, forgetTab, listPanelTabs, mergeOrder, moveKey, noteUsed, orderOf, replaceTab, saveOrder, shortAddress, tabAfterClose, trailOf, visibleUrl } from './panel-tabs.js'
 import { CanvasIcon, ReaderIcon } from './side-app-icons.js'
 import { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost, useCookieImportFlow } from './cookie-import-ui.js'
-import { attachSideAppView, defaultWidthOf, getSideApp, isFileApp, isSideAppAvailable, sideAppsVersion, subscribeSideApps, widthRangeOf } from './side-apps.js'
+import { SIDE_MIN_CHAT, attachSideAppView, coverRangeOf, defaultWidthOf, getSideApp, isFileApp, isSideAppAvailable, panelMinWidthOf, sideAppsVersion, subscribeSideApps, widthRangeOf } from './side-apps.js'
+import { DRAWER_WIDTH_KEY, WORKBENCH_CHAT, WORKBENCH_CHAT_KEY, readGeometry, writeGeometry } from './side-app-mode.js'
 import { focusTargetOnClose, openerBeforeOpen } from './panel-focus.js'
 import { CanvasView } from './canvas-app.js'
 import { ReaderView } from './reader-app.js'
@@ -45,7 +46,7 @@ import {
   pickedElementLabel,
   sanitizeErrorSource,
 } from './browser-preview.js'
-import { ESCAPE_PRIORITY, topEscapePriority, useEscape, useInert } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, acquireInert, releaseInert, topEscapePriority, useEscape, useInert } from './overlay-hooks.js'
 
 // Bind built-in file Side Apps lazily when the panel chunk loads, keeping Canvas
 // and Reader out of the cold-start graph while sharing one registry contract.
@@ -242,8 +243,9 @@ export function PanelStrip({ bot, roomSubject, subject, workers = [], worker = n
     pruneClosed(false)
   })
   const closeActive = useRef(null)
-  closeActive.current = (expectedKey) => {
+  closeActive.current = (expectedKey, expectedSubject) => {
     if (!activeTab?.closable) return false
+    if (expectedSubject !== undefined && subject !== expectedSubject) return false
     if (expectedKey !== undefined && activeTab.key !== expectedKey) return false
     closeTab(activeTab)
     return true
@@ -251,7 +253,7 @@ export function PanelStrip({ bot, roomSubject, subject, workers = [], worker = n
   useLayoutEffect(() => {
     const slot = workspace?.closeActiveRef
     if (!slot) return undefined
-    const run = expectedKey => closeActive.current(expectedKey)
+    const run = (expectedKey, expectedSubject) => closeActive.current(expectedKey, expectedSubject)
     slot.current = run
     return () => { if (slot.current === run) slot.current = null }
   }, [workspace?.closeActiveRef])
@@ -1120,7 +1122,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
  * `id` is the Session id the panel follows and `side` the open chat's id. Without the
  * Desktop bridge the browser view never shows; side chats need no bridge.
  */
-export function BotPanel({ pane, leaving, covered, room, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [], workerTabs = [] }) {
+export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sidebar', fixedColumn, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [], workerTabs = [] }) {
   useSyncExternalStore(subscribeSideApps, sideAppsVersion, sideAppsVersion)
   const bot = roster.byId[pane.id]
   const roomSubject = roster.roomsById?.[pane.id]
@@ -1193,15 +1195,53 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   const [landed, setLanded] = useState(false)
   const [settling, setSettling] = useState(false)
   const [width, setWidth] = useState(savedWidth)
+  // The drawer's and the workbench conversation's own sizes, kept apart from the sidebar's.
+  const [drawerWidth, setDrawerWidth] = useState(() => readGeometry(DRAWER_WIDTH_KEY, null, [240, 4096]))
+  const [chatWidth, setChatWidth] = useState(() => readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max]))
   // While dragging or while the window resizes, width changes land at once.
   const [dragging, setDragging] = useState(false)
   const [resizing, setResizing] = useState(false)
   const instant = dragging || resizing
   const [reading, setReading] = useState(false)
+  // A panel that covers the conversation (a full screen, or a drawer or workbench in a
+  // window too narrow to sit beside it) takes the chat out of reach. Text handed to the
+  // conversation brings it back: the panel stands in the sidebar when the room holds
+  // the App's minimum and the chat's, and gets out of the way when it does not. Tabs
+  // and the saved layout are never touched by this.
+  const [revealed, setRevealed] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  const [prevLeaving, setPrevLeaving] = useState(leaving)
+  const reopened = prevLeaving && !leaving
+  if (prevLeaving !== leaving) {
+    setPrevLeaving(leaving)
+    if (reopened) {
+      setRevealed(false)
+      setDismissed(false)
+    }
+  }
+  useEffect(() => { setRevealed(false); setDismissed(false) }, [mode, pane.id])
+  const effectiveRevealed = reopened ? false : revealed
+  const effectiveDismissed = reopened ? false : dismissed
+  const covering = overlay || mode === 'fullscreen'
+  const revealable = room >= panelMinWidthOf(view) + SIDE_MIN_CHAT
+  const placement = effectiveRevealed && covering ? 'sidebar' : mode
+  const covers = !effectiveRevealed && covering
+  // The conversation is out of reach while the panel covers it and has not given it
+  // back: either it stands in the sidebar or it is on its way out.
+  const blocking = covers && !effectiveDismissed
+  // A revealed panel whose room has since shrunk below the App's minimum goes away too.
+  useEffect(() => {
+    if (!effectiveRevealed || revealable) return
+    setRevealed(false)
+    setDismissed(true)
+    ;(actions.closePanel ?? actions.closeOverlay)?.()
+  }, [effectiveRevealed, revealable, actions])
 
   // One shared width across every tab in the unified panel so switching tabs stays steady.
   const defaultWidth = defaultWidthOf(view)
-  const panelWidth = fitWidth(width ?? defaultWidth, widthRange(view, room))
+  const panelWidth = placement === 'drawer'
+    ? fitWidth(drawerWidth ?? defaultWidth, coverRangeOf(view, room))
+    : fitWidth(width ?? defaultWidth, widthRange(view, room))
   // Once any wide tab (browser, workspace, Canvas, Reader, or plugin) has shown,
   // keep that width across switches instead of shrinking back to DETAILS_WIDTH.
   useLayoutEffect(() => {
@@ -1217,7 +1257,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   if (last.view !== view || last.width !== panelWidth) {
     setLast({ view, width: panelWidth })
     // An overlay panel covers the window whatever its width variable says: nothing settles.
-    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !overlay)
+    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !covers && placement !== 'workbench')
   }
   // Such a switch gives the conversation its new width at once, so it reflows once
   // instead of every frame of the glide. Opening and closing glide it with the panel.
@@ -1226,24 +1266,83 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     const switched = settling && shownView.current !== view
     shownView.current = view
     if (switched) chatRoom.hold(true)
-    chatRoom.setRight(leaving || overlay ? null : panelWidth)
+    chatRoom.setRight(leaving || covers || placement !== 'sidebar' ? null : panelWidth)
     if (switched) chatRoom.hold(false)
-  }, [view, panelWidth, leaving, overlay])
+  }, [view, panelWidth, leaving, covers, placement])
+  // The workbench's panel takes its room from the conversation's left margin, so the
+  // chat starts where the panel ends: follow the panel's own width.
+  useLayoutEffect(() => {
+    const node = root.current
+    if (placement !== 'workbench' || leaving || covers || !node) { chatRoom.setWorkbenchLeft(null); return undefined }
+    const sync = () => chatRoom.setWorkbenchLeft(node.getBoundingClientRect().width)
+    sync()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null
+    observer?.observe(node)
+    return () => { observer?.disconnect(); chatRoom.setWorkbenchLeft(null) }
+  }, [placement, leaving, covers, pane.id, fixedColumn, dragging])
+  const opener = useRef(null)
+  useLayoutEffect(() => {
+    opener.current = openerBeforeOpen({ panel: root.current, active: typeof document === 'undefined' ? null : document.activeElement })
+  }, [])
+  // A covering panel leaves the conversation, sidebar column, and floating sidebar toggle
+  // under it unreachable, and keeps late-mounted or host-replaced shell nodes inert too.
+  useLayoutEffect(() => {
+    if (!blocking || leaving || typeof document === 'undefined') return undefined
+    const selector = '.bt-leftcol, .bt-title-toggle, .dsb-frame[data-surface="agent"] > .dsb-side, [data-bt-center]'
+    const held = new Set()
+    const syncInert = () => {
+      const current = new Set(document.querySelectorAll(selector))
+      for (const element of current) {
+        if (!held.has(element)) { acquireInert(element); held.add(element) }
+      }
+      for (const element of held) {
+        if (!current.has(element)) { releaseInert(element); held.delete(element) }
+      }
+    }
+    syncInert()
+    let observer = null
+    if (typeof MutationObserver === 'function' && document.body) {
+      observer = new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.type !== 'childList') continue
+          const target = record.target
+          if (target !== document.body && target?.nodeType === 1 && target.closest?.('[data-bt-flow], [data-bt-scroll], [data-bt-composer]')) continue
+          syncInert()
+          return
+        }
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+    }
+    return () => {
+      observer?.disconnect()
+      for (const element of held) releaseInert(element)
+      held.clear()
+    }
+  }, [blocking, leaving, pane.id])
+  // A drawer covers the conversation without taking its room: a click anywhere else
+  // puts it away, unless that click opens or works another layer.
+  useEffect(() => {
+    if (placement !== 'drawer' || leaving || covers || typeof document === 'undefined') return undefined
+    const onDown = (event) => {
+      const target = event.target
+      if (!(target instanceof Element) || root.current?.contains(target)) return
+      if (target.closest('[data-panel-opener], [role="dialog"], [role="listbox"], [role="menu"], .bt-menu, .bt-settings, .bt-ui-dialog-mask, .bt-scrim, .bt-sapp-pill, .bt-sapp-ask')) return
+      actions.closeOverlay?.()
+    }
+    document.addEventListener('pointerdown', onDown)
+    return () => document.removeEventListener('pointerdown', onDown)
+  }, [placement, leaving, covers, actions])
   const dragCleanup = useRef(null)
   useEscape(() => actions.closeOverlay(), !leaving, { priority: ESCAPE_PRIORITY.PANEL })
   // Focus is not taken when the panel opens (the chat box keeps it). When the panel starts
   // to leave, focus that is inside it goes back to what had it before, else to the
   // conversation's own entry in the header; focus anywhere else stays put.
-  const opener = useRef(null)
-  useLayoutEffect(() => {
-    opener.current = openerBeforeOpen({ panel: root.current, active: typeof document === 'undefined' ? null : document.activeElement })
-  }, [])
   useLayoutEffect(() => {
     if (!leaving || typeof document === 'undefined') return
     const target = focusTargetOnClose({ panel: root.current, active: document.activeElement, opener: opener.current, find: selector => document.querySelector(selector) })
     target?.focus?.({ preventScroll: true })
   }, [leaving])
-  useEffect(() => () => { dragCleanup.current?.(); chatRoom.setRight(null); chatRoom.hold(false) }, [])
+  useEffect(() => () => { dragCleanup.current?.(); chatRoom.setRight(null); chatRoom.setWorkbenchLeft(null); chatRoom.hold(false) }, [])
   // A `room` change (window resize, the left column moving) lands at once.
   const mounted = useRef(false)
   useEffect(() => {
@@ -1387,8 +1486,20 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     for (const name of ['openFiles', 'openFile', 'openChanges', 'newTerminal']) {
       if (actions[name]) next[name] = (...args) => { if (viewRef.current !== 'workspace') beginSwitchRef.current('workspace'); return actions[name](...args) }
     }
+    // Text handed to the conversation from a panel that covers it brings the chat back:
+    // the panel stands in the sidebar when the room holds both, and leaves when it does not.
+    if (actions.draftInsert) {
+      next.draftInsert = (...args) => {
+        // Only a panel that covers the conversation yields. A separate window, or a
+        // sidebar that already sits beside the chat, must not set revealed: that flag
+        // closes the panel as soon as the room is too narrow to hold both.
+        if (covering && !revealable) { setDismissed(true); (actions.closePanel ?? actions.closeOverlay)?.() }
+        else if (covering) setRevealed(true)
+        return actions.draftInsert(...args)
+      }
+    }
     return next
-  }, [actions])
+  }, [actions, covering, revealable])
   // The note is good for the one switch it was made for. A view change without a note
   // (a closed tab folding the panel back, say) or after the note went stale ends the flight:
   // its target is no longer what it flew for.
@@ -1406,27 +1517,37 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   useLayoutEffect(() => { if (instant || leaving) flight.finish() }, [instant, leaving])
   useEffect(() => flight.finish, [])
 
+  const resizeState = useRef({ placement, covers, leaving })
+  resizeState.current = { placement, covers, leaving }
+  useLayoutEffect(() => {
+    if (leaving || covers || placement === 'fullscreen' || placement === 'window') dragCleanup.current?.()
+  }, [leaving, covers, placement])
+
   // A drag writes the width into the panel's and the column's own inline styles each
   // frame (each restyles one element) and renders once, on release.
   const startResize = (event) => {
-    if (event.button !== 0 || leaving || overlay) return
+    if (event.button !== 0 || leaving || covers || placement === 'fullscreen' || placement === 'window') return
     event.preventDefault()
     const panel = root.current
     const grip = event.currentTarget
     grip.setPointerCapture?.(event.pointerId)
-    const range = widthRange(view, room)
-    const from = { x: event.clientX, width: panelWidth }
-    let next = panelWidth
+    const startPlacement = placement
+    const workbench = startPlacement === 'workbench'
+    const drawer = startPlacement === 'drawer'
+    const range = workbench
+      // The conversation keeps whatever the panel's own minimum leaves it.
+      ? [WORKBENCH_CHAT.min, Math.max(WORKBENCH_CHAT.min, Math.min(WORKBENCH_CHAT.max, window.innerWidth - panel.getBoundingClientRect().left - panelMinWidthOf(view)))]
+      : drawer ? coverRangeOf(view, room) : widthRange(view, room)
+    const from = { x: event.clientX, width: workbench ? chatWidth : panelWidth }
+    let next = from.width
     setDragging(true)
     setSettling(false)
     chatRoom.hold(true)
-    const columns = chatRoom.columns()
+    const columns = workbench || drawer ? [] : chatRoom.columns()
     for (const column of columns) chatRoom.setColumnTransition(column, 'none')
-    const onMove = (move) => {
-      next = fitWidth(from.width + from.x - move.clientX, range)
-      panel.style.width = `${next}px`
-      if (columns.length === 0) chatRoom.setRight(next)
-      for (const column of columns) column.style.setProperty('margin-right', `${next}px`, 'important')
+    const dragInvalid = () => {
+      const cur = resizeState.current
+      return cur.leaving || cur.covers || cur.placement !== startPlacement
     }
     const ends = ['pointerup', 'pointercancel', 'lostpointercapture']
     const cleanup = () => {
@@ -1437,18 +1558,50 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
       chatRoom.clearColumnTransitions(columns)
       panel?.style.removeProperty('width')
     }
+    const cancelDrag = () => {
+      cleanup()
+      if (workbench) {
+        panel?.style.removeProperty('--bt-workbench-chat')
+        chatRoom.setWorkbenchLeft(null)
+      }
+      chatRoom.hold(false)
+      setDragging(false)
+    }
+    const onMove = (move) => {
+      if (dragInvalid()) { cancelDrag(); return }
+      // The workbench's divider sits between the panel and the conversation: moving it
+      // right hands the conversation less room, left more.
+      next = workbench
+        ? fitWidth(from.width - (move.clientX - from.x), range)
+        : fitWidth(from.width + from.x - move.clientX, range)
+      if (workbench) {
+        panel.style.setProperty('--bt-workbench-chat', `${next}px`)
+        chatRoom.setWorkbenchLeft(panel.getBoundingClientRect().width)
+        return
+      }
+      panel.style.width = `${next}px`
+      if (drawer) return
+      if (columns.length === 0) chatRoom.setRight(next)
+      for (const column of columns) column.style.setProperty('margin-right', `${next}px`, 'important')
+    }
     const onEnd = (end) => {
+      if (dragInvalid()) { cancelDrag(); return }
       if (end.type === 'pointerup') onMove(end)
+      if (dragInvalid()) { cancelDrag(); return }
       cleanup()
       // Hand the width back to the rule and the panel's variable in the same frame.
-      chatRoom.setRight(next)
-      panel?.style.setProperty('--bt-panel-w', `${next}px`)
+      if (!workbench) {
+        if (!drawer) chatRoom.setRight(next)
+        panel?.style.setProperty('--bt-panel-w', `${next}px`)
+      }
       setDragging(false)
       if (next === from.width) return
+      if (workbench) { setChatWidth(next); writeGeometry(WORKBENCH_CHAT_KEY, next); return }
+      if (drawer) { setDrawerWidth(next); writeGeometry(DRAWER_WIDTH_KEY, next); return }
       setWidth(next)
       try { localStorage.setItem(WIDTH_KEY, String(next)) } catch { /* storage unavailable */ }
     }
-    dragCleanup.current = cleanup
+    dragCleanup.current = cancelDrag
     grip.addEventListener('pointermove', onMove)
     for (const name of ends) grip.addEventListener(name, onEnd)
   }
@@ -1474,10 +1627,14 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     'data-bt-subject': pane.id || undefined,
     'aria-label': viewLabel,
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || covered || undefined, 'data-settling': settling || undefined,
-    'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, style: { '--bt-panel-w': `${panelWidth}px` },
+    'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': covers || undefined, 'data-mode': placement,
+    style: { '--bt-panel-w': `${panelWidth}px`, '--bt-workbench-chat': placement === 'workbench' && !covers && !leaving ? `${chatWidth}px` : undefined, '--bt-left-inset': fixedColumn === undefined ? undefined : `${fixedColumn}px` },
     onTransitionEnd: (event) => { if (!leaving && event.target === event.currentTarget && event.propertyName === 'transform') setLanded(true) },
   },
-    leaving || overlay ? null : h('div', { className: 'bt-panel-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize panel'), onPointerDown: startResize }),
+    leaving || covers || placement === 'fullscreen' || placement === 'window' ? null : h('div', {
+      className: 'bt-panel-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize panel'),
+      'data-edge': placement === 'workbench' ? 'right' : undefined, onPointerDown: startResize,
+    }),
     // Over the whole window while dragging: the cursor stays a resize cursor and the
     // pages underneath (the chat, the guest) see no pointer.
     dragging ? createPortal(h('div', { className: 'bt-drag-shield', 'aria-hidden': true }), document.body) : null,
@@ -1502,7 +1659,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     view === 'worker' ? null : view === 'workspace'
       ? (!hasWs ? h('div', { key: 'workspace-empty', className: 'bt-panel-view bt-panel-workspace' }) : null)
       : view === 'browser' && browserOwner
-        ? h(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser })
+        ? h(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions: panelActions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser })
         : fileTab && typeof activeFileApp?.render === 'function'
           ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id })
           : customSideApp

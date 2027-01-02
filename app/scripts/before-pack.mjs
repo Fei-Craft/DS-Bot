@@ -48,8 +48,13 @@ export async function beforePack(context, prepare = preparePrimaryRuntime, exist
   const problem = archProblem({ target: Arch[context.arch], platform: context.electronPlatformName, targets })
   if (problem !== undefined) throw new Error(problem)
   const appDir = context.packager?.appDir ?? context.packager?.projectDir
-  if (typeof appDir === 'string' && !exists(join(appDir, 'ui', 'dist', 'index.html'))) {
-    throw new Error('The built frontend (ui/dist/index.html) is missing. Run `npm run build` before packaging.')
+  if (typeof appDir === 'string') {
+    if (!exists(join(appDir, 'ui', 'dist', 'index.html'))) {
+      throw new Error('The built frontend (ui/dist/index.html) is missing. Run `npm run build` before packaging.')
+    }
+    if (!exists(join(appDir, 'ui', 'dist', 'side-app.html'))) {
+      throw new Error('The built Side App page (ui/dist/side-app.html) is missing. Run `npm run build` before packaging.')
+    }
   }
   await prepare(officeRuntimeRequest(context))
 }

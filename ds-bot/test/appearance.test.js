@@ -349,6 +349,112 @@ test('the page stylesheet follows the appearance, and safe appearance drops the 
   third()
 })
 
+test('the global Side App layout is saved with the prefs, and a wrong value is refused whole', async (t) => {
+  const { call } = team(t)
+  // Absent by default: the team reads `sidebar` from the fallback.
+  assert.equal((await call('state', {})).value.prefs.sideAppLayout, undefined)
+  assert.equal((await call('set-prefs', { sideAppLayout: 'workbench' })).ok, true)
+  assert.equal((await call('state', {})).value.prefs.sideAppLayout, 'workbench')
+  for (const value of ['drawer', 'fullscreen', 'window']) {
+    assert.equal((await call('set-prefs', { sideAppLayout: value })).ok, true, value)
+    assert.equal((await call('state', {})).value.prefs.sideAppLayout, value)
+  }
+  // `sidebar` and `null` both mean the default: nothing is saved.
+  assert.equal((await call('set-prefs', { sideAppLayout: 'sidebar' })).ok, true)
+  assert.equal((await call('state', {})).value.prefs.sideAppLayout, undefined)
+  assert.equal((await call('set-prefs', { sideAppLayout: 'window' })).ok, true)
+  assert.equal((await call('set-prefs', { sideAppLayout: null })).ok, true)
+  assert.equal((await call('state', {})).value.prefs.sideAppLayout, undefined)
+  // A wrong value refuses the whole change, even fields that would pass.
+  assert.equal((await call('set-prefs', { sideAppLayout: 'workbench' })).ok, true)
+  const before = (await call('state', {})).value.prefs
+  for (const bad of ['floating', 'popup', '', 3, true, {}]) {
+    const answer = await call('set-prefs', { sideAppLayout: bad, accent: '#112233' })
+    assert.equal(answer.ok, false, JSON.stringify(bad))
+    assert.equal(answer.error.code, 'bot/invalid')
+    assert.match(answer.error.message, /Side App layout/)
+  }
+  assert.deepEqual((await call('state', {})).value.prefs, before)
+})
+
+test('a chat can have its own Side App layout, cleared back to the team global', async (t) => {
+  const { call } = team(t)
+  const chief = (await call('state', {})).value.mainBotId
+  const writer = (await call('create-bot', { name: 'Writer' })).value
+  const room = (await call('create-room', { name: 'Launch', members: [chief, writer.id] })).value
+
+  // Set and read back through the roster view, for a Bot and for a group.
+  assert.equal((await call('set-chat-side-app-layout', { botId: writer.id, layout: 'workbench' })).value, 'workbench')
+  assert.equal((await call('set-chat-side-app-layout', { roomId: room.id, layout: 'drawer' })).value, 'drawer')
+  const view = (await call('state', {})).value
+  assert.equal(view.bots.find(bot => bot.id === writer.id).sideAppLayout, 'workbench')
+  assert.equal(view.rooms.find(entry => entry.id === room.id).sideAppLayout, 'drawer')
+
+  // `window` is storable even before the separate window exists: an explicit choice is kept.
+  assert.equal((await call('set-chat-side-app-layout', { botId: writer.id, layout: 'window' })).value, 'window')
+
+  // Unknown subjects and wrong values are refused; a refusal changes nothing.
+  assert.equal((await call('set-chat-side-app-layout', { botId: 'nobody', layout: 'drawer' })).error.code, 'bot/not-found')
+  assert.equal((await call('set-chat-side-app-layout', { roomId: 'nowhere', layout: 'drawer' })).error.code, 'bot/not-found')
+  for (const bad of ['floating', 'popup', '', 3, true, {}]) {
+    const answer = await call('set-chat-side-app-layout', { botId: writer.id, layout: bad })
+    assert.equal(answer.ok, false, JSON.stringify(bad))
+    assert.equal(answer.error.code, 'bot/invalid')
+  }
+  assert.equal((await call('state', {})).value.bots.find(bot => bot.id === writer.id).sideAppLayout, 'window')
+
+  // `null` clears the override: the subject follows the team global again.
+  assert.equal((await call('set-chat-side-app-layout', { botId: writer.id, layout: null })).value, null)
+  assert.equal((await call('state', {})).value.bots.find(bot => bot.id === writer.id).sideAppLayout, undefined)
+  assert.equal((await call('set-chat-side-app-layout', { roomId: room.id, layout: null })).value, null)
+  assert.equal((await call('state', {})).value.rooms.find(entry => entry.id === room.id).sideAppLayout, undefined)
+})
+
+test('a missing layout field never silently clears a saved Side App layout override', async (t) => {
+  const { call } = team(t)
+  const chief = (await call('state', {})).value.mainBotId
+  assert.equal((await call('set-chat-side-app-layout', { botId: chief, layout: 'workbench' })).value, 'workbench')
+  // No `layout` field at all, and an explicit undefined: both are client mistakes, refused
+  // with `bot/invalid`, and the saved override stays exactly as it was.
+  for (const body of [{ botId: chief }, { botId: chief, layout: undefined }, { botId: chief, sideAppLayout: 'drawer' }]) {
+    const answer = await call('set-chat-side-app-layout', body)
+    assert.equal(answer.ok, false, JSON.stringify(body))
+    assert.equal(answer.error.code, 'bot/invalid')
+  }
+  assert.equal((await call('state', {})).value.bots.find(bot => bot.id === chief).sideAppLayout, 'workbench')
+})
+
+test('the Side App layout survives a host restart, on the subject and in the prefs', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-layout-persist-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const first = start(home)
+  t.after(async () => { await first.stop() })
+  const chief = (await first.call('state', {})).value.mainBotId
+  await first.call('set-chat-side-app-layout', { botId: chief, layout: 'workbench' })
+  await first.call('set-prefs', { sideAppLayout: 'drawer' })
+  await first.stop()
+
+  const second = start(home)
+  t.after(async () => { await second.stop() })
+  const view = (await second.call('state', {})).value
+  assert.equal(view.bots.find(bot => bot.id === chief).sideAppLayout, 'workbench')
+  assert.equal(view.prefs.sideAppLayout, 'drawer')
+})
+
+test('the shared Side App layout contract resolves override over global over sidebar', async () => {
+  const { isSideAppLayout, resolveSideAppLayout, validSideAppLayout } = await import('../src/shared/side-app-layout.js')
+  for (const value of ['sidebar', 'drawer', 'workbench', 'fullscreen', 'window']) assert.equal(isSideAppLayout(value), true, value)
+  for (const bad of ['floating', '', null, undefined, 3]) assert.equal(isSideAppLayout(bad), false, JSON.stringify(bad))
+  assert.equal(resolveSideAppLayout('drawer', 'window'), 'drawer')
+  assert.equal(resolveSideAppLayout(undefined, 'window'), 'window')
+  assert.equal(resolveSideAppLayout(undefined, undefined), 'sidebar')
+  // A value a newer host wrote and this one does not know falls back instead of breaking.
+  assert.equal(resolveSideAppLayout('floating', 'workbench'), 'workbench')
+  assert.equal(resolveSideAppLayout(undefined, 'floating'), 'sidebar')
+  assert.equal(validSideAppLayout('fullscreen'), 'fullscreen')
+  assert.equal(validSideAppLayout('floating'), undefined)
+})
+
 test('a background is let through only once it is painted: a picture loading or missing keeps the panes solid', async () => {
   const { backgroundShown } = await import('../src/client/appearance.js')
   const picture = { appearance: { background: { kind: 'image', image: 'c'.repeat(64) } } }
@@ -573,7 +679,8 @@ test('a theme of your own is listed after the built-in ones, and a broken one is
 })
 
 test('a new background or text color moves the other surfaces with it, keeping the theme tint and its own bubble color', async () => {
-  const { followBasics, themesOf, accentIn } = await import('../src/client/themes.js')
+  const { themesOf, accentIn } = await import('../src/client/themes.js')
+  const { followBasics } = await import('../src/shared/theme-editor.js')
   const { bubbleTint } = await import('../src/shared/theme-palette.js')
   const { contrast } = await import('../src/shared/appearance.js')
   const themes = themesOf({})
@@ -602,7 +709,8 @@ test('a new background or text color moves the other surfaces with it, keeping t
 })
 
 test('a background and a text color set one after the other end as if set together', async () => {
-  const { followBasics, moveBasics, themesOf } = await import('../src/client/themes.js')
+  const { themesOf } = await import('../src/client/themes.js')
+  const { followBasics, moveBasics } = await import('../src/shared/theme-editor.js')
   const { contrast } = await import('../src/shared/appearance.js')
   const light = themesOf({}).deepseek.light
   // The background is set first and passes close to the text; then the text is set.
@@ -621,7 +729,8 @@ test('a background and a text color set one after the other end as if set togeth
 })
 
 test('the background and text move the surfaces from where they sat, also across saves; your bubble stays readable', async () => {
-  const { followBasics, moveBasics, themesOf } = await import('../src/client/themes.js')
+  const { themesOf } = await import('../src/client/themes.js')
+  const { followBasics, moveBasics } = await import('../src/shared/theme-editor.js')
   const { cleanTheme } = await import('../src/shared/appearance.js')
   const themes = themesOf({})
   const light = themes.deepseek.light

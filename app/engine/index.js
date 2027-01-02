@@ -51,7 +51,9 @@ const MIME = {
 
 const STATIC_MISS_CODES = new Set(['ENOENT', 'EISDIR', 'ENOTDIR'])
 const SECURITY_HEADERS = { 'x-content-type-options': 'nosniff' }
-const IMMUTABLE_ASSET_RE = /^\/assets\/.+-[A-Za-z0-9_-]{8}\.(?:js|mjs|css|woff|woff2|ttf|svg|png|jpe?g|webp|gif|ico|wasm)$/u
+// The main page's hashed chunks live under `assets/`, the Side App window's under
+// `assets-side-app/` (app/vite.side-app.config.js); both are content-hashed by Vite.
+const IMMUTABLE_ASSET_RE = /^\/(?:assets|assets-side-app)\/.+-[A-Za-z0-9_-]{8}\.(?:js|mjs|css|woff|woff2|ttf|svg|png|jpe?g|webp|gif|ico|wasm)$/u
 const MAX_STATIC_CACHE_ENTRIES = 160
 const MAX_STATIC_CACHE_BYTES = 24 * 1024 * 1024
 

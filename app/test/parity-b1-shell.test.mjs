@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -14,7 +14,7 @@ const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
 const PRELOAD_SOURCE = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8')
 
 test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @media, and custom properties, and built CSS contains scaled rules', () => {
-  for (const file of ['app.css', 'composer-classic.css', 'message-parity.css', 'sidebar-slots.css']) {
+  for (const file of ['app.css', 'composer-classic.css', 'message-parity.css', 'sidebar-slots.css', 'side-app.css']) {
     const raw = readFileSync(new URL(`../ui/src/${file}`, import.meta.url), 'utf8')
     const scaled = scaleCss(raw)
     // Idempotence: scaling twice must be identical.
@@ -52,13 +52,28 @@ test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @
   const materialCss = readFileSync(new URL('../src/material.css', import.meta.url), 'utf8')
   assert.match(materialCss, /\.dsb-main\[data-classic\] \.dsb-classic-bar:not\(\[data-blank\]\)/)
 
-  // Verify the built Vite CSS output actually ran the scaleAppCss plugin.
-  const builtCssFiles = readdirSync(new URL('../ui/dist/assets', import.meta.url)).filter(f => /^index-.*\.css$/.test(f))
-  assert.ok(builtCssFiles.length >= 1, 'built index CSS asset exists')
-  const builtCss = builtCssFiles.map(f => readFileSync(new URL(`../ui/dist/assets/${f}`, import.meta.url), 'utf8')).join('\n')
-  assert.match(builtCss, /var\(--bt-r,1\)/)
-  assert.match(builtCss, /var\(--bt-fs,1\)/)
-  assert.match(builtCss, /var\(--bt-content-fs,14px\)/)
+  // Verify the built Vite CSS outputs ran scaleAppCss when ui/dist is present (e.g. `npm run build && npm test`).
+  // Unbuilt targeted unit runs rely on first-load-bundle.test.mjs, which owns ensureFreshDist() without racing.
+  const builtAssetsUrl = new URL('../ui/dist/assets', import.meta.url)
+  if (existsSync(builtAssetsUrl)) {
+    const builtCssFiles = readdirSync(builtAssetsUrl).filter(f => /^index-.*\.css$/.test(f))
+    if (builtCssFiles.length >= 1) {
+      const builtCss = builtCssFiles.map(f => readFileSync(new URL(`../ui/dist/assets/${f}`, import.meta.url), 'utf8')).join('\n')
+      assert.match(builtCss, /var\(--bt-r,1\)/)
+      assert.match(builtCss, /var\(--bt-fs,1\)/)
+      assert.match(builtCss, /var\(--bt-content-fs,14px\)/)
+    }
+  }
+  const builtSideAppAssetsUrl = new URL('../ui/dist/assets-side-app', import.meta.url)
+  if (existsSync(builtSideAppAssetsUrl)) {
+    const sideAppCssFiles = readdirSync(builtSideAppAssetsUrl).filter(f => /^side-app-.*\.css$/.test(f))
+    if (sideAppCssFiles.length >= 1) {
+      const sideAppCss = sideAppCssFiles.map(f => readFileSync(new URL(`../ui/dist/assets-side-app/${f}`, import.meta.url), 'utf8')).join('\n')
+      assert.match(sideAppCss, /var\(--bt-r,1\)/)
+      assert.match(sideAppCss, /var\(--bt-fs,1\)/)
+      assert.match(sideAppCss, /var\(--bt-content-fs,14px\)/)
+    }
+  }
 })
 
 test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes built-in presets in en, zh, zh-TW, and ja', async () => {
@@ -90,7 +105,11 @@ test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes bui
 
 test('team.js handles selectPanel(account/web-search), reuses blank Classic sessions, wires bootFailed, installFrameSync, and approval notice chatCovered', async () => {
   const { outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL('../ui/src/team.js', import.meta.url))],
+    stdin: {
+      contents: "export { createTeam } from './ui/src/team.js'; export { setSideAppWindowOpen } from './ui/src/side-app-window-state.js'",
+      resolveDir: APP_DIR,
+      loader: 'js',
+    },
     bundle: true,
     format: 'cjs',
     platform: 'browser',
@@ -120,6 +139,8 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
   const docListeners = new Map()
   const notifications = []
   let shouldFailState = true
+  let sideAppLayout = 'workbench'
+  let stateRevision = 1
   let agentSessionCalls = 0
 
   class FakeNotification {
@@ -175,12 +196,12 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
           throw err
         }
         return {
-          revision: 1,
+          revision: stateRevision,
           mainBotId: 'b1',
           bots: [{ id: 'b1', name: 'Main', sessionId: 'b1' }],
           rooms: [],
           agents: [{ id: 'a1', sessions: ['cs-1'] }],
-          prefs: {},
+          prefs: { sideAppLayout },
           work: { bots: {}, approvals: [] },
         }
       }
@@ -259,10 +280,60 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
 
     // 4) installFrameSync drops stuck panelYield when window widens enough to fit panel without yielding.
     team.actions.openFiles()
+    assert.equal(team.snapshots.ui().panelYield, false)
+    sideAppLayout = 'sidebar'
+    stateRevision = 2
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(team.snapshots.roster().prefs.sideAppLayout, 'sidebar')
     assert.equal(team.snapshots.ui().panelYield, true)
     sandbox.window.innerWidth = 1600
     for (const fn of winListeners.get('resize') ?? []) fn()
     assert.equal(team.snapshots.ui().panelYield, false, 'installFrameSync clears panelYield when panel fits')
+
+    // Switching the same subject from a separate window back to the sidebar on a
+    // narrow frame must yield the panel. drawnMode would merge both into 'sidebar'
+    // and skip that open.
+    sandbox.window.innerWidth = 1000
+    for (const fn of winListeners.get('resize') ?? []) fn()
+    sideAppLayout = 'window'
+    stateRevision = 3
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(team.snapshots.roster().prefs.sideAppLayout, 'window')
+    assert.equal(team.snapshots.ui().panelYield, false, 'the separate window does not take the left column')
+    sideAppLayout = 'sidebar'
+    stateRevision = 4
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(team.snapshots.roster().prefs.sideAppLayout, 'sidebar')
+    assert.equal(team.snapshots.ui().panelYield, true, 'window → sidebar on a narrow frame yields the panel')
+
+    // 4b) window mode distinguishes a standing separate window from inline fallback for yield and toggleDetails.
+    sideAppLayout = 'window'
+    stateRevision = 5
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(team.snapshots.ui().panelYield, true, 'while the separate window is not standing, window-mode fallback keeps its inline yield')
+    mod.exports.setSideAppWindowOpen(true)
+    assert.equal(team.snapshots.ui().panelYield, false, 'once the separate window stands, window mode drops the inline yield')
+    const panelId = team.snapshots.ui().details
+    if (team.snapshots.ui().view !== 'details') team.actions.toggleDetails(panelId)
+    try {
+      team.actions.toggleDetails(panelId)
+      assert.equal(team.snapshots.ui().details, null, 'with the separate window open, toggleDetails closes details instead of looping on folded')
+      // Reopen details in window mode: no inline yield while the separate window stands.
+      team.actions.toggleDetails(panelId)
+      assert.equal(team.snapshots.ui().details, panelId)
+      assert.equal(team.snapshots.ui().panelYield, false)
+      // Separate window crashes/closes: fallback returns as an inline sidebar and yields the left column.
+      mod.exports.setSideAppWindowOpen(false)
+      assert.equal(team.snapshots.ui().panelYield, true, 'fallback panel yields the left column when the separate window goes away on a narrow frame')
+      team.actions.toggleDetails(panelId)
+      assert.equal(team.snapshots.ui().details, null, 'and a subsequent toggle closes the yielded fallback panel cleanly')
+    } finally {
+      mod.exports.setSideAppWindowOpen(false)
+    }
 
     // 5) Approval notifications respect chatCovered (Settings open) and clicking a notification closes Settings & Memory.
     team.actions.openSession('b1')
@@ -272,7 +343,7 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
     sandbox.__call = async (endpoint) => {
       if (endpoint === 'state') {
         return {
-          revision: 2,
+          revision: 3,
           mainBotId: 'b1',
           bots: [{ id: 'b1', name: 'Main', sessionId: 'b1' }],
           rooms: [],

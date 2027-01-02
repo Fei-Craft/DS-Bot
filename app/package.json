@@ -11,7 +11,7 @@
   "type": "module",
   "main": "src/main.mjs",
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && vite build --config vite.side-app.config.js",
     "prestart": "npm run build",
     "start": "electron .",
     "prepack": "npm run build",

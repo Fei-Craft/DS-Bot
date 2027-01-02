@@ -3688,6 +3688,18 @@ var init_zh = __esm({
       "Context usage": "上下文占用",
       "Context": "上下文",
       "Free": "剩余",
+      "Side App layout": "侧边应用布局",
+      "Where the Side App opens. A Bot or group chat can set its own.": "侧边应用在哪里打开。每个 Bot 或群聊可以单独设置。",
+      "Drawer": "抽屉",
+      "Workbench": "工作台",
+      "Full screen": "全屏",
+      "Separate window": "独立小窗",
+      "Follow global": "跟随全局",
+      "Following global: {mode}": "跟随全局：{mode}",
+      "The Side App opens in its own window.": "侧边应用在独立小窗中打开。",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立小窗需要 DS Bot 桌面应用，此处面板仍停靠在侧边。",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "侧边应用独立小窗已意外关闭，面板已回到主窗口。",
+      "The Side App window could not be opened. The panel stays in the main window.": "无法打开侧边应用独立小窗，面板仍在主窗口中。",
       "Reading session history timed out. Try again.": "读取会话历史超时，请重试。",
       "Items": "项目",
       "Previous": "上一项",
@@ -8927,6 +8939,18 @@ var init_ja = __esm({
       "Title": "タイトル",
       "Owner": "担当",
       "Plugin": "プラグイン",
+      "Side App layout": "サイドアプリの配置",
+      "Where the Side App opens. A Bot or group chat can set its own.": "サイドアプリをどこで開くか。Bot やグループごとに設定できます。",
+      "Drawer": "ドロワー",
+      "Workbench": "ワークベンチ",
+      "Full screen": "全画面",
+      "Separate window": "独立ウィンドウ",
+      "Follow global": "全体設定に従う",
+      "Following global: {mode}": "全体設定に従う：{mode}",
+      "The Side App opens in its own window.": "サイドアプリは独立ウィンドウで開きます。",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立ウィンドウには DS Bot デスクトップアプリが必要です。ここではパネルを横に置いたままです。",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "サイドアプリの独立ウィンドウが予期せず閉じられました。パネルはメインウィンドウに戻っています。",
+      "The Side App window could not be opened. The panel stays in the main window.": "サイドアプリの独立ウィンドウを開けませんでした。パネルはメインウィンドウに残ります。",
       "Reading session history timed out. Try again.": "セッション履歴の読み込みがタイムアウトしました。もう一度お試しください。",
       "Items": "項目",
       "Previous": "前へ",
@@ -14131,6 +14155,18 @@ var init_ko = __esm({
       "Title": "제목",
       "Owner": "담당자",
       "Plugin": "플러그인",
+      "Side App layout": "사이드 앱 배치",
+      "Where the Side App opens. A Bot or group chat can set its own.": "사이드 앱을 어디에서 열지 정합니다. Bot이나 그룹 대화마다 따로 설정할 수 있습니다.",
+      "Drawer": "서랍",
+      "Workbench": "워크벤치",
+      "Full screen": "전체 화면",
+      "Separate window": "독립 창",
+      "Follow global": "전체 설정 따르기",
+      "Following global: {mode}": "전체 설정 따름: {mode}",
+      "The Side App opens in its own window.": "사이드 앱을 독립 창으로 엽니다.",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "독립 창은 DS Bot 데스크톱 앱이 필요합니다. 여기서는 패널이 옆에 그대로 놓입니다.",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "사이드 앱 독립 창이 예기치 않게 닫혔습니다. 패널이 메인 창으로 돌아왔습니다.",
+      "The Side App window could not be opened. The panel stays in the main window.": "사이드 앱 독립 창을 열 수 없습니다. 패널은 메인 창에 그대로 있습니다.",
       "Reading session history timed out. Try again.": "세션 기록을 읽는 중 시간이 초과되었습니다. 다시 시도해 주세요.",
       "Items": "항목",
       "Previous": "이전",
@@ -19336,6 +19372,18 @@ var init_es = __esm({
       "Title": "Título",
       "Owner": "Responsable",
       "Plugin": "Plugin",
+      "Side App layout": "Disposición de la aplicación lateral",
+      "Where the Side App opens. A Bot or group chat can set its own.": "Dónde se abre la aplicación lateral. Cada Bot o chat de grupo puede elegir la suya.",
+      "Drawer": "Cajón",
+      "Workbench": "Mesa de trabajo",
+      "Full screen": "Pantalla completa",
+      "Separate window": "Ventana independiente",
+      "Follow global": "Seguir la opción global",
+      "Following global: {mode}": "Sigue la opción global: {mode}",
+      "The Side App opens in its own window.": "La aplicación lateral se abre en una ventana independiente.",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La ventana independiente necesita la aplicación de escritorio DS Bot. Aquí el panel sigue acoplado.",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "La ventana independiente de la aplicación lateral se cerró inesperadamente. El panel vuelve a la ventana principal.",
+      "The Side App window could not be opened. The panel stays in the main window.": "No se pudo abrir la ventana independiente de la aplicación lateral. El panel permanece en la ventana principal.",
       "Reading session history timed out. Try again.": "Se agotó el tiempo al leer el historial de la sesión. Inténtalo de nuevo.",
       "Items": "Elementos",
       "Previous": "Anterior",
@@ -24497,6 +24545,18 @@ var init_fr = __esm({
       "Title": "Titre",
       "Owner": "Responsable",
       "Plugin": "Plugin",
+      "Side App layout": "Disposition de l'application latérale",
+      "Where the Side App opens. A Bot or group chat can set its own.": "Où s'ouvre l'application latérale. Chaque Bot ou discussion de groupe peut choisir la sienne.",
+      "Drawer": "Tiroir",
+      "Workbench": "Atelier",
+      "Full screen": "Plein écran",
+      "Separate window": "Fenêtre séparée",
+      "Follow global": "Suivre le réglage global",
+      "Following global: {mode}": "Suit le réglage global : {mode}",
+      "The Side App opens in its own window.": "L'application latérale s'ouvre dans une fenêtre séparée.",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La fenêtre séparée nécessite l'application de bureau DS Bot. Ici, le panneau reste accolé.",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "La fenêtre séparée de l'application latérale s'est fermée de façon inattendue. Le panneau est de nouveau dans la fenêtre principale.",
+      "The Side App window could not be opened. The panel stays in the main window.": "Impossible d'ouvrir la fenêtre séparée de l'application latérale. Le panneau reste dans la fenêtre principale.",
       "Reading session history timed out. Try again.": "Délai dépassé lors de la lecture de l’historique de session. Réessayez.",
       "Items": "Éléments",
       "Previous": "Précédent",
@@ -29701,6 +29761,18 @@ var init_de = __esm({
       "Title": "Titel",
       "Owner": "Zuständig",
       "Plugin": "Plugin",
+      "Side App layout": "Anordnung der Seiten-App",
+      "Where the Side App opens. A Bot or group chat can set its own.": "Wo die Seiten-App geöffnet wird. Jeder Bot oder Gruppenchat kann eine eigene Wahl treffen.",
+      "Drawer": "Schublade",
+      "Workbench": "Werkbank",
+      "Full screen": "Vollbild",
+      "Separate window": "Eigenes Fenster",
+      "Follow global": "Globaler Einstellung folgen",
+      "Following global: {mode}": "Folgt der globalen Einstellung: {mode}",
+      "The Side App opens in its own window.": "Die Seiten-App wird in einem eigenen Fenster geöffnet.",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "Das eigene Fenster erfordert die DS Bot Desktop-App. Hier bleibt das Panel angedockt.",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "Das eigene Fenster der Seiten-App wurde unerwartet geschlossen. Das Panel ist zurück im Hauptfenster.",
+      "The Side App window could not be opened. The panel stays in the main window.": "Das eigene Fenster der Seiten-App konnte nicht geöffnet werden. Das Panel bleibt im Hauptfenster.",
       "Reading session history timed out. Try again.": "Zeitüberschreitung beim Lesen des Sitzungsverlaufs. Bitte erneut versuchen.",
       "Items": "Einträge",
       "Previous": "Zurück",
@@ -33850,6 +33922,8 @@ var STORAGE = Object.freeze({
   agentSessions: "ds-bot:agent-sessions",
   agentForks: "ds-bot:pending-agent-forks",
   browserWidth: "ds-bot:browser-width",
+  drawerWidth: "ds-bot:drawer-width",
+  workbenchChat: "ds-bot:workbench-chat",
   sideApps: "ds-bot:side-apps",
   panelTabs: "ds-bot:panel-tabs",
   browserImportSource: "ds-bot:browser-import-source",
@@ -34022,6 +34096,49 @@ function restoreAll(value) {
   return all;
 }
 
+// src/shared/side-app-layout.js
+var SIDE_APP_LAYOUTS = Object.freeze(["sidebar", "drawer", "workbench", "fullscreen", "window"]);
+var VALID = new Set(SIDE_APP_LAYOUTS);
+function isSideAppLayout(value) {
+  return VALID.has(value);
+}
+function validSideAppLayout(value) {
+  return VALID.has(value) ? value : void 0;
+}
+function resolveSideAppLayout(override, global) {
+  return validSideAppLayout(override) ?? validSideAppLayout(global) ?? "sidebar";
+}
+
+// src/client/side-app-mode.js
+var SIDE_APP_MODES = SIDE_APP_LAYOUTS;
+var DEFAULT_SIDE_APP_MODE = "sidebar";
+var IN_WINDOW_MODES = ["sidebar", "drawer", "workbench", "fullscreen"];
+var PHONE_WIDTH = 768;
+var WORKBENCH_CHAT = { min: 420, initial: 440, max: 640 };
+var modeValue = (value) => validSideAppLayout(value) ?? null;
+var modeOf2 = (value) => resolveSideAppLayout(value, void 0);
+var drawnMode = (mode) => IN_WINDOW_MODES.includes(mode) ? mode : "sidebar";
+function sideAppModeOf(prefs, subject) {
+  return resolveSideAppLayout(subject?.sideAppLayout, prefs?.sideAppLayout);
+}
+var clamp = (value, low, high) => Math.round(Math.max(low, Math.min(value, high)));
+function readGeometry(key, fallback, [low, high], storage = globalThis.localStorage) {
+  try {
+    const value = Number(storage.getItem(key));
+    return Number.isFinite(value) && value > 0 ? clamp(value, low, high) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function writeGeometry(key, value, storage = globalThis.localStorage) {
+  try {
+    storage.setItem(key, String(Math.round(value)));
+  } catch {
+  }
+}
+var DRAWER_WIDTH_KEY = STORAGE.drawerWidth;
+var WORKBENCH_CHAT_KEY = STORAGE.workbenchChat;
+
 // src/client/frame-layout.js
 var MIN_CHAT = 420;
 var RAIL_WIDTH = 88;
@@ -34056,6 +34173,31 @@ function frameLayout({ viewport: viewport2, sidebarWidth, pref, drawer = false, 
     } else panelState = "folded";
   }
   return { left, panel: panelState, column: occupied, room: Math.max(0, viewport2 - occupied) };
+}
+function sideAppFrame(input) {
+  const { viewport: viewport2, panel = null, mode = DEFAULT_SIDE_APP_MODE, chatWidth = WORKBENCH_CHAT.initial, fixedColumn } = input;
+  const drawn = drawnMode(mode);
+  if (panel === null || drawn === "sidebar") return frameLayout(input);
+  const base = frameLayout({ ...input, panel: null });
+  if (drawn === "fullscreen") return { ...base, panel: "fullscreen" };
+  const need = panelMinWidthOf(panel.view);
+  const narrow = viewport2 <= PHONE_WIDTH;
+  if (drawn === "drawer") return { ...base, panel: !narrow && base.room >= need ? "drawer" : "overlay" };
+  const chat = Math.max(WORKBENCH_CHAT.min, Math.min(WORKBENCH_CHAT.max, Math.round(chatWidth)));
+  const fits = (occupied) => occupied + need + chat <= viewport2;
+  if (fixedColumn !== void 0) {
+    return {
+      left: fixedColumn > 0 ? "open" : "hidden",
+      column: fixedColumn,
+      room: Math.max(0, viewport2 - fixedColumn),
+      ...!narrow && fits(fixedColumn) ? { panel: "workbench", chat } : { panel: "overlay" }
+    };
+  }
+  if (!narrow && fits(base.column)) return { ...base, panel: "workbench", chat };
+  if (!narrow && base.left === "open" && fits(RAIL_WIDTH)) {
+    return { ...base, left: "rail", column: RAIL_WIDTH, room: Math.max(0, viewport2 - RAIL_WIDTH), panel: "workbench", chat };
+  }
+  return { ...base, panel: "overlay" };
 }
 function dragColumn(x, viewport2) {
   if (x < RAIL_SNAP) return { left: "rail", width: RAIL_WIDTH };
@@ -36465,6 +36607,7 @@ var CACHED_PREF_KEYS = [
   "defaultWorkMode",
   "enterToSend",
   "runningEnter",
+  "sideAppLayout",
   "settingsExpanded"
 ];
 function readSavedPrefs(storage = globalThis.localStorage) {
@@ -38028,7 +38171,7 @@ var Avatar = class {
   // Looks somewhere for a while: eyes go first, the head follows.
   look(gx, gy, hold = 1.2) {
     if (this.calm) return;
-    this.saccade = { gx: clamp(gx, -1, 1), gy: clamp(gy, -1, 1), until: this.time + hold, next: this.time + hold + 2 };
+    this.saccade = { gx: clamp2(gx, -1, 1), gy: clamp2(gy, -1, 1), until: this.time + hold, next: this.time + hold + 2 };
     this.retarget();
   }
   // Follows a point: {x, y} from the mark's middle in mark radii, or null to stop.
@@ -38146,7 +38289,7 @@ var Avatar = class {
       }
       if (s.t >= SWAP_CLOSE + 0.16) this.face.swap = null;
     }
-    const closed = clamp(out.lid + swapLid, 0, 1);
+    const closed = clamp2(out.lid + swapLid, 0, 1);
     Object.assign(this.frame, out, {
       face: this.shownFace(),
       closed: [closed, closed],
@@ -38312,8 +38455,8 @@ var Avatar = class {
     const target = Object.fromEntries(CHANNELS.map((name) => [name, pose[name] ?? 0]));
     const g = this.gazeTarget;
     if (g) {
-      const fx = clamp(g.x / 2.5, -1, 1);
-      const fy = clamp(g.y / 2.5, -1, 1);
+      const fx = clamp2(g.x / 2.5, -1, 1);
+      const fy = clamp2(g.y / 2.5, -1, 1);
       target.gx = fx;
       target.gy = fy * 0.85;
       target.x += fx * 1.4;
@@ -38385,7 +38528,7 @@ var Avatar = class {
     return fresh;
   }
 };
-var clamp = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
+var clamp2 = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
 var ease = (t2) => t2 * t2 * (3 - 2 * t2);
 
 // src/client/avatar/steps.js
@@ -39482,7 +39625,7 @@ function shapesOf(rig, frame3, scratch = {}) {
   const R = rotation(view.yaw + frame3.yaw, view.pitch + frame3.pitch, view.roll + frame3.roll, scratch.R);
   scratch.R = R;
   const dir = [R[6], R[7], R[8]];
-  const sy = 1 - clamp2(frame3.sq, -0.4, 0.4);
+  const sy = 1 - clamp3(frame3.sq, -0.4, 0.4);
   const sx = 1 / sy;
   const s = 1 + frame3.scale;
   const ox = 50 + frame3.x;
@@ -39595,7 +39738,7 @@ function normalAt(sdf, p) {
   const l = Math.hypot(g[0], g[1], g[2]) || 1;
   return [g[0] / l, g[1] / l, g[2] / l];
 }
-var clamp2 = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
+var clamp3 = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
 function smoothLoop(ctx, pts) {
   const n = pts.length / 2;
   if (n < 3) return;
@@ -43720,9 +43863,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
-  const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true;
+  const yieldTo = (state, view, id) => state.panelYield === true || panelFolded?.(view, id ?? state.details) === true;
   const openSideChat = (sessionId, chatId) => {
-    ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, "side") }));
+    ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, "side", sessionId) }));
   };
   const clearShortcutsPatch = (state) => state.shortcuts ? { shortcuts: false } : {};
   let settingsSession = 0;
@@ -43804,7 +43947,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       return {
         ...state,
         fileTabs: { ...state.fileTabs, [subject]: result.tabs },
-        ...keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }
+        ...keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app, sessionId) }
       };
     });
     if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId);
@@ -43860,8 +44003,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         const snap = roster.getSnapshot();
         const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id);
         const details = force || !sameSubject || state.view !== "details" ? id : null;
-        if (details === null && panelFolded?.("details") === true) return { ...state, renaming: false, tab, details: id, view: "details", panelYield: true };
-        return { ...state, renaming: false, tab: details === null ? null : tab, details, view: "details", ...details !== null ? { panelYield: yieldTo(state, "details") } : {}, ...details === null && state.rightPanel !== void 0 ? { rightPanel: null } : {} };
+        if (details === null && panelFolded?.("details", id) === true) return { ...state, renaming: false, tab, details: id, view: "details", panelYield: true };
+        return { ...state, renaming: false, tab: details === null ? null : tab, details, view: "details", ...details !== null ? { panelYield: yieldTo(state, "details", id) } : {}, ...details === null && state.rightPanel !== void 0 ? { rightPanel: null } : {} };
       });
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -43886,7 +44029,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       });
     },
     showDetails: (id, tab = null) => {
-      ui.set((state) => ({ ...state, inbox: false, details: id, view: "details", renaming: false, tab, panelYield: yieldTo(state, "details") }));
+      ui.set((state) => ({ ...state, inbox: false, details: id, view: "details", renaming: false, tab, panelYield: yieldTo(state, "details", id) }));
     },
     openWorker: (sessionId, { id, title }) => {
       ui.set((state) => {
@@ -43900,7 +44043,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
           worker: id,
           renaming: false,
           tab: null,
-          panelYield: yieldTo(state, "worker"),
+          panelYield: yieldTo(state, "worker", sessionId),
           workerTabs: own.some((tab) => tab.id === id) ? state.workerTabs : { ...state.workerTabs, [subject]: [...own, { id, title }] }
         };
       });
@@ -43919,7 +44062,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Opening the conversation would move focus to its composer and blur the name field.
     renameBot: (id) => {
-      ui.set((state) => ({ ...state, details: id, view: "details", renaming: true, tab: null, panelYield: yieldTo(state, "details") }));
+      ui.set((state) => ({ ...state, details: id, view: "details", renaming: true, tab: null, panelYield: yieldTo(state, "details", id) }));
     },
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
@@ -43962,7 +44105,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     endAgentRename: () => ui.set((state) => state.renameAgent ? { ...state, renameAgent: null } : state),
     setPanelView: (view) => {
       if (!isSideApp(view) && view !== "workspace") return;
-      ui.set((state) => state.details && state.view !== view ? { ...state, view, ...view === "details" ? { tab: null } : {}, panelYield: yieldTo(state, view) } : state);
+      ui.set((state) => state.details && state.view !== view ? { ...state, view, ...view === "details" ? { tab: null } : {}, panelYield: yieldTo(state, view, state.details) } : state);
     },
     // The Canvas and Reader tabs of a subject. A descriptor from a card,
     // a tool result or an unconsumed open names the file; the host proves it again on
@@ -43973,7 +44116,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         const subject = subjectOf(roster.getSnapshot(), sessionId);
         const found = (state.fileTabs?.[subject] ?? []).find((tab) => tab.key === key);
         if (!found) return state;
-        return { ...state, details: sessionId, view: found.app, fileTab: key, renaming: false, tab: null, panelYield: yieldTo(state, found.app) };
+        return { ...state, details: sessionId, view: found.app, fileTab: key, renaming: false, tab: null, panelYield: yieldTo(state, found.app, sessionId) };
       });
     },
     closeSideAppTab: (sessionId, key) => {
@@ -44012,7 +44155,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     openTask: (sessionId, botId, taskId) => {
       if (!sessionId || !botId || !taskId) return;
-      ui.set((state) => ({ ...state, details: sessionId, view: "task", task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, "details") }));
+      ui.set((state) => ({ ...state, details: sessionId, view: "task", task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, "details", sessionId) }));
     },
     closeTask: () => {
       ui.set((state) => state.details && state.view === "task" ? { ...state, view: "details", task: null, tab: null } : { ...state, task: null });
@@ -44245,6 +44388,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
     addBackground: (image) => call2("background-add", { image }),
     setChatBackground: (body) => after(call2("set-chat-background", body)),
+    // A Bot's or group chat's own Side App layout; `layout: null` follows the team again.
+    setChatSideAppLayout: (body) => after(call2("set-chat-side-app-layout", body)),
     setMain: (id, main = true, options = {}) => after(call2("set-main", { id, main, ...options })),
     updateRoom: (id, patch) => after(call2("update-room", { id, ...patch })),
     roomTodoCheck: (roomId, id, done) => after(call2("room-todo", { roomId, id, done })),
@@ -45940,108 +46085,8 @@ var washColor = (mode, alpha) => rgba(mode.bg, alpha);
 var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
 var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
 var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
-var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
-var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
-var toHex = (rgb) => `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0")).join("")}`;
 var distance = (a, b2) => Math.max(...channels(a).map((value, index) => Math.abs(value - channels(b2)[index])));
-var anchorOf = (color, mode) => {
-  const [toText, toBg] = [distance(color, mode.text), distance(color, mode.bg)];
-  if (Math.min(toText, toBg) > 24) return void 0;
-  return toText <= toBg ? "text" : "bg";
-};
-var SPAN = 16;
-function followBasics(mode, change) {
-  const next = { ...mode, ...change };
-  const [bg, text, newBg, newText] = [mode.bg, mode.text, next.bg, next.text].map(channels);
-  const spans = bg.map((value, index) => text[index] - value);
-  for (const key of ["sidebar", "bubble", "card"]) {
-    const at3 = channels(mode[key]).map((value, index) => Math.abs(spans[index]) >= SPAN ? (value - bg[index]) / spans[index] : void 0);
-    const known = at3.filter((value) => value !== void 0);
-    if (known.length === 0) continue;
-    const mean = known.reduce((sum, value) => sum + value, 0) / known.length;
-    next[key] = toHex(at3.map((value, index) => newBg[index] + (value ?? mean) * (newText[index] - newBg[index])));
-  }
-  const [user, userText] = [anchorOf(mode.user, mode), anchorOf(mode.userText, mode)];
-  if (user !== userText || user === void 0) {
-    if (user !== void 0) next.user = next[user];
-    if (userText !== void 0) next.userText = next[userText];
-  }
-  if (bubbleFollows(mode)) {
-    const onDark = luminance(next.text) > 0.4;
-    next.user = bubbleTint(next.accent, onDark);
-    next.userText = [next.text, onDark ? "#ffffff" : "#141414"].find((color) => contrast(color, next.user) >= READABLE);
-    return next;
-  }
-  const basics = [next.bg, next.text];
-  const readOn = (other) => basics.reduce((best, color) => contrast(color, other) > contrast(best, other) ? color : best);
-  if (user === void 0 && userText !== void 0 && contrast(next.userText, next.user) < READABLE) next.userText = readOn(next.user);
-  if (userText === void 0 && user !== void 0 && contrast(next.user, next.userText) < READABLE) next.user = readOn(next.userText);
-  return next;
-}
-function moveBasics(colors, change) {
-  const base = colors.base ?? Object.fromEntries(BASE_KEYS.map((key) => [key, colors[key]]));
-  const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change });
-  return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
-}
-function moveAccent(colors, accent) {
-  const follow = (mode) => bubbleFollows({ ...mode, accent: colors.accent }) ? { ...mode, user: bubbleTint(accent, luminance(mode.userText) > 0.4) } : mode;
-  return { ...follow(colors), accent, ...colors.base ? { base: follow(colors.base) } : {} };
-}
-var hslOf = (hex) => {
-  const [r, g, b2] = channels(hex).map((value) => value / 255);
-  const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
-  const l = (hi + lo) / 2;
-  if (hi === lo) return [0, 0, l];
-  const d = hi - lo;
-  const s = d / (1 - Math.abs(2 * l - 1));
-  const h146 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h146 < 0 ? h146 + 360 : h146, s, l];
-};
-var hexOfHsl = (h146, s, l) => {
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h146 / 60 % 2 - 1));
-  const m = l - c / 2;
-  const rgb = h146 < 60 ? [c, x, 0] : h146 < 120 ? [x, c, 0] : h146 < 180 ? [0, c, x] : h146 < 240 ? [0, x, c] : h146 < 300 ? [x, 0, c] : [c, 0, x];
-  return toHex(rgb.map((value) => (value + m) * 255));
-};
-var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
-var TEXT_TARGET = 7;
-var readableOn = (ink, canvas) => {
-  const pure = contrast("#000000", canvas) >= contrast("#ffffff", canvas) ? "#000000" : "#ffffff";
-  if (contrast(ink, canvas) >= TEXT_TARGET) return ink;
-  for (let step = 1; step <= 6; step += 1) {
-    const moved = toward(ink, pure, step / 6);
-    if (contrast(moved, canvas) >= TEXT_TARGET) return moved;
-  }
-  return pure;
-};
-function deriveThemeMode(canvasHex, accentHex, appearance) {
-  if (!isHex(canvasHex) || !isHex(accentHex)) throw new TypeError("A canvas and an accent as #rrggbb colors");
-  const canvas = canvasHex.toLowerCase();
-  const accent = accentHex.toLowerCase();
-  const [hue, saturation, lightness] = hslOf(canvas);
-  const dark = appearance === void 0 ? lightness < 0.5 : appearance === "dark";
-  const step = (delta) => hexOfHsl(hue, saturation, Math.min(1, Math.max(0, lightness + delta)));
-  const text = readableOn(dark ? "#f2f2f2" : "#141414", canvas);
-  const awaySign = contrast(text, "#000000") > contrast(text, "#ffffff") ? -1 : 1;
-  const surface = (delta) => {
-    const preferred = step(delta);
-    if (contrast(text, preferred) >= READABLE) return preferred;
-    return step(awaySign * Math.abs(delta));
-  };
-  return {
-    accent,
-    bg: canvas,
-    text,
-    sidebar: surface(dark ? 0.03 : -0.03),
-    bubble: surface(dark ? 0.075 : -0.075),
-    // Cards float a little lighter than the canvas in both modes.
-    card: surface(0.045),
-    user: accent,
-    userText: accentInk(accent)
-  };
-}
 var CHART_INKS = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
 function chartInks(accent, dark) {
   const taken = (ink) => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40;
@@ -47312,131 +47357,6 @@ function installLastStyles(tag) {
   lastSheet = style;
   return style;
 }
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
-}
 
 // src/client/managed-style.js
 var PLUGIN_ID2 = "ds-bot";
@@ -47535,7 +47455,7 @@ function springEasing(stiffness, damping, velocity = 0) {
   const speed = (ms) => ms >= duration || ms < 0 ? 0 : ms < 1 ? velocity : (at3((ms + 1) / 1e3) - at3((ms - 1) / 1e3)) * 500;
   return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress, speed };
 }
-var springFrom = (curve, distance2, velocity) => Math.abs(distance2) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance2);
+var springFrom = (curve, distance3, velocity) => Math.abs(distance3) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance3);
 function launch(node, frames, options) {
   const animation = node.animate(frames, options);
   const now3 = globalThis.document?.timeline?.currentTime;
@@ -47957,7 +47877,7 @@ var viewBottom = () => window.visualViewport ? window.visualViewport.height + wi
 function useViewport(enabled = true) {
   const [tick2, setTick] = (0, import_react3.useState)(0);
   (0, import_react3.useEffect)(() => {
-    const viewport2 = window.visualViewport;
+    const viewport2 = typeof window === "undefined" ? void 0 : window.visualViewport;
     if (!enabled || !viewport2) return void 0;
     const bump = () => setTick((value) => value + 1);
     viewport2.addEventListener("resize", bump);
@@ -48246,6 +48166,133 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
   items[next]?.focus();
   return true;
+}
+
+// src/client/compiled-style.js
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) document.head.appendChild(entry.style);
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const text = scaleCss(source);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
+  const style = installStyles(needsCompile ? "" : text, tag);
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
 }
 
 // src/client/styles.js
@@ -48632,7 +48679,15 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 /* A transition, not keyframes, and the same spring as the conversation's margin below: the two
    edges move as one, and closing mid-open turns around where the panel stands. */
 @starting-style{.bt-panel{transform:translateX(100%)}}
+/* The Side App's other placements: the workbench puts the panel between the left column
+   and the conversation, and a full screen takes the whole window. */
+.bt-panel[data-mode=workbench]{left:var(--bt-left-inset,0px);right:var(--bt-workbench-chat,440px);width:auto;transition:${spring(SPRING_SLIDE, "left", "transform")}}
+.bt-panel[data-mode=workbench][data-overlay]{left:0;right:0;width:100vw}
+.bt-panel[data-mode=fullscreen]{left:0;right:0;width:auto;border-left:0}
+.bt-panel-grip[data-edge=right]{left:auto;right:-5px}
+.bt-panel-grip[data-edge=right]:hover,.bt-panel[data-dragging] .bt-panel-grip[data-edge=right]{background:linear-gradient(to left,transparent 4px,var(--bt-line-2) 4px,var(--bt-line-2) 6px,transparent 6px)}
 .bt-panel[data-leaving]{transform:translateX(100%);pointer-events:none}
+.bt-panel[data-mode=workbench][data-leaving]{transform:translateX(100vw)}
 .bt-panel[data-instant]{transition:none}
 @media (prefers-reduced-motion:reduce){.bt-panel{transition:none}}
 /* The conversation's right margin glides with the Bot panel on a critically damped
@@ -54052,14 +54107,14 @@ var LAYER_CSS = `:root{--bt-z-pane:${LAYER.PANE};--bt-z-float:${LAYER.FLOAT};--b
 // src/client/ui/slider.js
 var import_react18 = require("react");
 init_i18n();
-function clamp3(value, min, max) {
+function clamp4(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 function snapContinuous(ratio, min, max, step) {
   const raw = min + ratio * (max - min);
   const snapped = step > 0 ? Math.round((raw - min) / step) * step + min : raw;
   const decimals = String(step).includes(".") ? String(step).split(".")[1].length : 0;
-  return clamp3(Number(snapped.toFixed(decimals)), min, max);
+  return clamp4(Number(snapped.toFixed(decimals)), min, max);
 }
 function useRestingValue(value, onCommit, delay) {
   const [shown, setShown] = (0, import_react18.useState)(value);
@@ -54093,7 +54148,7 @@ function useKnobGlide(track, ratio, dragging, inset) {
   const own = (0, import_react18.useRef)(null);
   if (own.current === null) {
     const state = { ratio, dragging, left: 0, span: 1, paint: null, springs: null };
-    state.paint = () => track.current?.style?.setProperty?.("--bt-effort-p", clamp3(state.ratio + state.left / state.span, 0, 1));
+    state.paint = () => track.current?.style?.setProperty?.("--bt-effort-p", clamp4(state.ratio + state.left / state.span, 0, 1));
     state.springs = liveSprings(({ x }) => {
       state.left = x;
       state.paint();
@@ -54168,13 +54223,13 @@ function Slider({
     delay
   );
   const count = isStepped ? stops.length : 0;
-  const safeIndex = isStepped ? clamp3(
+  const safeIndex = isStepped ? clamp4(
     controlledIndex !== null && controlledIndex !== void 0 ? controlledIndex : Math.max(0, stops.findIndex((stop) => (stop.value ?? null) === (value ?? null))),
     0,
     Math.max(0, count - 1)
   ) : 0;
   const activeStop = isStepped ? stops[safeIndex] : null;
-  const restRatio = isStepped ? count <= 1 ? 1 : safeIndex / (count - 1) : max > min ? clamp3((shownContinuous - min) / (max - min), 0, 1) : 0;
+  const restRatio = isStepped ? count <= 1 ? 1 : safeIndex / (count - 1) : max > min ? clamp4((shownContinuous - min) / (max - min), 0, 1) : 0;
   const ratio = dragRatio ?? restRatio;
   const inset = isStepped ? 11 : 8;
   const arrest = useKnobGlide(track, ratio, dragRatio !== null, inset);
@@ -54182,7 +54237,7 @@ function Slider({
     const rect = track.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return restRatio;
     const span = Math.max(1, rect.width - inset * 2);
-    return clamp3((clientX - rect.left - inset) / span, 0, 1);
+    return clamp4((clientX - rect.left - inset) / span, 0, 1);
   };
   const updateFromRatio = (r, isDragMove = false) => {
     if (isStepped) {
@@ -54249,7 +54304,7 @@ function Slider({
     }
     const bigStep = step * 5;
     const delta = event.key === "ArrowLeft" || event.key === "ArrowDown" ? -step : event.key === "ArrowRight" || event.key === "ArrowUp" ? step : event.key === "PageDown" ? -bigStep : event.key === "PageUp" ? bigStep : 0;
-    const next = event.key === "Home" ? min : event.key === "End" ? max : clamp3(Number((shownContinuous + delta).toFixed(4)), min, max);
+    const next = event.key === "Home" ? min : event.key === "End" ? max : clamp4(Number((shownContinuous + delta).toFixed(4)), min, max);
     onChange?.(next);
     pickContinuous(next, false);
   };
@@ -55166,12 +55221,17 @@ var roomRule = () => {
   room.rule = style.sheet.cssRules[0];
   return room.rule;
 };
+var workbenchLeft = null;
+var ruleLeftBase = null;
+var columnLeftBases = /* @__PURE__ */ new Map();
+var withWorkbench = (side2, width) => side2 !== "left" || workbenchLeft === null ? width : Math.round((width ?? 0) + workbenchLeft);
 var writeMargin = (side2, width, style) => {
-  if (width === null) style.removeProperty(`margin-${side2}`);
-  else style.setProperty(`margin-${side2}`, `${width}px`, "important");
+  const value = withWorkbench(side2, width);
+  if (value === null) style.removeProperty(`margin-${side2}`);
+  else style.setProperty(`margin-${side2}`, `${value}px`, "important");
   if (side2 === "left") {
-    if (width === null) style.removeProperty("--bt-chat-left");
-    else style.setProperty("--bt-chat-left", `${width}px`);
+    if (value === null) style.removeProperty("--bt-chat-left");
+    else style.setProperty("--bt-chat-left", `${value}px`);
   }
 };
 var margin = (side2, width, style) => {
@@ -55203,10 +55263,16 @@ var pickLeftEntry = () => {
   return leftStack.at(-1) ?? null;
 };
 var canWriteLeft = (owner) => owner === void 0 || owner !== null && leftOwner === owner;
+var setRuleLeft = (width) => {
+  ruleLeftBase = width;
+  margin("left", width, roomRule().style);
+};
 var clearColumnLeft = (clearTransition = false) => {
+  columnLeftBases.clear();
   if (typeof document === "undefined") return;
   for (const col of document.querySelectorAll("[data-bt-center]")) {
-    writeMargin("left", null, col.style);
+    col.style.removeProperty("margin-left");
+    col.style.removeProperty("--bt-chat-left");
     if (clearTransition && inlineTransitionOwners.size === 0) col.style.removeProperty("transition");
   }
 };
@@ -55284,7 +55350,7 @@ var chatRoom = {
         clearColumnLeft(hadInlineTransition2);
         restoreTrackedPanes();
         if (hadRuleHold2) clearRuleHoldIfIdle();
-        margin("left", null, roomRule().style);
+        setRuleLeft(null);
         document.documentElement?.style?.setProperty("--bt-left-inset", "0px");
       }
       return true;
@@ -55310,7 +55376,7 @@ var chatRoom = {
       clearColumnLeft(hadInlineTransition);
       restoreTrackedPanes();
       if (hadRuleHold) clearRuleHoldIfIdle();
-      margin("left", null, roomRule().style);
+      setRuleLeft(null);
       document.documentElement?.style?.setProperty("--bt-left-inset", "0px");
     }
     return true;
@@ -55319,7 +55385,26 @@ var chatRoom = {
   setLeft(width, owner) {
     if (!canWriteLeft(owner)) return;
     if (owner === void 0 && width === null) leftOwner = null;
-    margin("left", width, roomRule().style);
+    setRuleLeft(width);
+  },
+  /** The width the workbench's panel adds to the left margin; null when it sits elsewhere. */
+  setWorkbenchLeft(width) {
+    const next = Number.isFinite(width) && width > 0 ? Math.round(width) : null;
+    if (next === workbenchLeft) return;
+    workbenchLeft = next;
+    if (typeof document === "undefined") return;
+    margin("left", ruleLeftBase, roomRule().style);
+    for (const [column, base] of columnLeftBases) {
+      if (!column.isConnected) {
+        columnLeftBases.delete(column);
+        continue;
+      }
+      writeMargin("left", base, column.style);
+    }
+  },
+  /** What the workbench adds, for a reader of the composed left margin. */
+  workbenchLeft() {
+    return workbenchLeft;
   },
   /** The width full-width host rows must leave clear for our docked left column. */
   setLeftInset(width, owner) {
@@ -55329,6 +55414,13 @@ var chatRoom = {
   },
   setColumnLeft(column, width, owner) {
     if (!canWriteLeft(owner)) return;
+    if (width === null) {
+      columnLeftBases.delete(column);
+      column.style.removeProperty("margin-left");
+      column.style.removeProperty("--bt-chat-left");
+      return;
+    }
+    columnLeftBases.set(column, width);
     writeMargin("left", width, column.style);
   },
   /** Write an inline transition on a center column, tracked separately from rule-level holds. */
@@ -57797,6 +57889,10 @@ function widthRangeOf(view, room2) {
   return [min, Math.max(min, max === null ? fits : Math.min(max, fits))];
 }
 var clampWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)));
+function coverRangeOf(view, room2) {
+  const { min, max } = (getSideApp(view) ?? _sideAppRegistry.get("details")).width;
+  return [min, Math.max(min, max === null ? room2 : Math.min(max, room2))];
+}
 function descriptorFromResult(text) {
   const first = String(text ?? "").split("\n", 1)[0];
   if (!first.startsWith("{")) return void 0;
@@ -80450,7 +80546,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
   const attached = new Set(bot.capabilities ?? []);
   const catalog = new Set(bot.packs ?? []);
   const savedMode = (name) => attached.has(name) ? "always" : catalog.has(name) ? "catalog" : "off";
-  const modeOf2 = (name) => pending.current.get(name)?.desired ?? savedMode(name);
+  const modeOf3 = (name) => pending.current.get(name)?.desired ?? savedMode(name);
   const statuses = roster.capabilityStatuses?.[bot.id] ?? {};
   if (items.length === 0) return null;
   return (0, import_react57.createElement)(
@@ -80459,8 +80555,8 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
     (0, import_react57.createElement)("div", { className: "bt-set-row" }, (0, import_react57.createElement)("span", { className: "bt-set-hint bt-capability-hint" }, t("In catalog: the Bot loads this only when it needs it."))),
     items.map((item) => {
       const saved = savedMode(item.name);
-      const mode = modeOf2(item.name);
-      const sources = mode !== "always" ? items.filter((pack) => pack.kind === "pack" && pack.items?.includes(item.name) && (modeOf2(pack.name) === "always" || mode === "off" && modeOf2(pack.name) === "catalog")) : [];
+      const mode = modeOf3(item.name);
+      const sources = mode !== "always" ? items.filter((pack) => pack.kind === "pack" && pack.items?.includes(item.name) && (modeOf3(pack.name) === "always" || mode === "off" && modeOf3(pack.name) === "catalog")) : [];
       const needsApproval = (mode !== "off" || sources.length > 0) && item.kind === "mcp" && item.transport === "stdio" && !item.approved;
       const hint = mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
       const catalogOnly = item.builtin || item.kind === "pack" && item.items?.some((name) => builtinNames.has(name));
@@ -80477,7 +80573,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
             "span",
             { key: pack.name, className: "bt-set-hint bt-capability-hint" },
             mode === "off" ? `${t("Off")} · ` : null,
-            modeOf2(pack.name) === "always" ? t("Always on via {name}", { name: pack.name }) : t("In catalog via {name}", { name: pack.name })
+            modeOf3(pack.name) === "always" ? t("Always on via {name}", { name: pack.name }) : t("In catalog via {name}", { name: pack.name })
           )),
           needsApproval ? (0, import_react57.createElement)("span", { className: "bt-set-hint bt-capability-hint" }, t("Needs approval"), " · ", t("Allow it in Shared capabilities.")) : null,
           hint ? (0, import_react57.createElement)("span", { className: "bt-set-hint" }, hint) : null
@@ -81313,6 +81409,110 @@ function MemoryDialog({ owner, actions, leaving = false }) {
   );
 }
 
+// src/shared/theme-editor.js
+var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
+var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
+var channels2 = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+var toHex = (rgb) => `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0")).join("")}`;
+var distance2 = (a, b2) => Math.max(...channels2(a).map((value, index) => Math.abs(value - channels2(b2)[index])));
+var anchorOf = (color, mode) => {
+  const [toText, toBg] = [distance2(color, mode.text), distance2(color, mode.bg)];
+  if (Math.min(toText, toBg) > 24) return void 0;
+  return toText <= toBg ? "text" : "bg";
+};
+var SPAN = 16;
+function followBasics(mode, change) {
+  const next = { ...mode, ...change };
+  const [bg, text, newBg, newText] = [mode.bg, mode.text, next.bg, next.text].map(channels2);
+  const spans = bg.map((value, index) => text[index] - value);
+  for (const key of ["sidebar", "bubble", "card"]) {
+    const at3 = channels2(mode[key]).map((value, index) => Math.abs(spans[index]) >= SPAN ? (value - bg[index]) / spans[index] : void 0);
+    const known = at3.filter((value) => value !== void 0);
+    if (known.length === 0) continue;
+    const mean = known.reduce((sum, value) => sum + value, 0) / known.length;
+    next[key] = toHex(at3.map((value, index) => newBg[index] + (value ?? mean) * (newText[index] - newBg[index])));
+  }
+  const [user, userText] = [anchorOf(mode.user, mode), anchorOf(mode.userText, mode)];
+  if (user !== userText || user === void 0) {
+    if (user !== void 0) next.user = next[user];
+    if (userText !== void 0) next.userText = next[userText];
+  }
+  if (bubbleFollows(mode)) {
+    const onDark = luminance(next.text) > 0.4;
+    next.user = bubbleTint(next.accent, onDark);
+    next.userText = [next.text, onDark ? "#ffffff" : "#141414"].find((color) => contrast(color, next.user) >= READABLE);
+    return next;
+  }
+  const basics = [next.bg, next.text];
+  const readOn = (other) => basics.reduce((best, color) => contrast(color, other) > contrast(best, other) ? color : best);
+  if (user === void 0 && userText !== void 0 && contrast(next.userText, next.user) < READABLE) next.userText = readOn(next.user);
+  if (userText === void 0 && user !== void 0 && contrast(next.user, next.userText) < READABLE) next.user = readOn(next.userText);
+  return next;
+}
+function moveBasics(colors, change) {
+  const base = colors.base ?? Object.fromEntries(BASE_KEYS.map((key) => [key, colors[key]]));
+  const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change });
+  return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
+}
+function moveAccent(colors, accent) {
+  const follow = (mode) => bubbleFollows({ ...mode, accent: colors.accent }) ? { ...mode, user: bubbleTint(accent, luminance(mode.userText) > 0.4) } : mode;
+  return { ...follow(colors), accent, ...colors.base ? { base: follow(colors.base) } : {} };
+}
+var hslOf = (hex) => {
+  const [r, g, b2] = channels2(hex).map((value) => value / 255);
+  const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
+  const l = (hi + lo) / 2;
+  if (hi === lo) return [0, 0, l];
+  const d = hi - lo;
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h146 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h146 < 0 ? h146 + 360 : h146, s, l];
+};
+var hexOfHsl = (h146, s, l) => {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(h146 / 60 % 2 - 1));
+  const m = l - c / 2;
+  const rgb = h146 < 60 ? [c, x, 0] : h146 < 120 ? [x, c, 0] : h146 < 180 ? [0, c, x] : h146 < 240 ? [0, x, c] : h146 < 300 ? [x, 0, c] : [c, 0, x];
+  return toHex(rgb.map((value) => (value + m) * 255));
+};
+var toward = (from, to, ratio) => toHex(channels2(from).map((value, index) => value + (channels2(to)[index] - value) * ratio));
+var TEXT_TARGET = 7;
+var readableOn = (ink, canvas) => {
+  const pure = contrast("#000000", canvas) >= contrast("#ffffff", canvas) ? "#000000" : "#ffffff";
+  if (contrast(ink, canvas) >= TEXT_TARGET) return ink;
+  for (let step = 1; step <= 6; step += 1) {
+    const moved = toward(ink, pure, step / 6);
+    if (contrast(moved, canvas) >= TEXT_TARGET) return moved;
+  }
+  return pure;
+};
+function deriveThemeMode(canvasHex, accentHex, appearance) {
+  if (!isHex(canvasHex) || !isHex(accentHex)) throw new TypeError("A canvas and an accent as #rrggbb colors");
+  const canvas = canvasHex.toLowerCase();
+  const accent = accentHex.toLowerCase();
+  const [hue, saturation, lightness] = hslOf(canvas);
+  const dark = appearance === void 0 ? lightness < 0.5 : appearance === "dark";
+  const step = (delta) => hexOfHsl(hue, saturation, Math.min(1, Math.max(0, lightness + delta)));
+  const text = readableOn(dark ? "#f2f2f2" : "#141414", canvas);
+  const awaySign = contrast(text, "#000000") > contrast(text, "#ffffff") ? -1 : 1;
+  const surface = (delta) => {
+    const preferred = step(delta);
+    if (contrast(text, preferred) >= READABLE) return preferred;
+    return step(awaySign * Math.abs(delta));
+  };
+  return {
+    accent,
+    bg: canvas,
+    text,
+    sidebar: surface(dark ? 0.03 : -0.03),
+    bubble: surface(dark ? 0.075 : -0.075),
+    // Cards float a little lighter than the canvas in both modes.
+    card: surface(0.045),
+    user: accent,
+    userText: accentInk(accent)
+  };
+}
+
 // src/client/vscode-theme-import.js
 function walkJsonc(source, visit) {
   const n = source.length;
@@ -81658,6 +81858,11 @@ var EFFECTS = [["off", "None"], ["reduced", "Reduced"], ["full", "Full"]];
 var MOTIONS = [["quiet", "Quiet"], ["normal", "Normal"], ["lively", "Lively"]];
 var MODES3 = [["light", "Light mode"], ["dark", "Dark mode"], ["system", "System"]];
 var DENSITY_LABELS = { compact: "Compact", standard: "Standard", roomy: "Roomy" };
+var SIDE_APP_LABELS = { sidebar: "Sidebar", drawer: "Drawer", workbench: "Workbench", fullscreen: "Full screen", window: "Separate window" };
+var FOLLOW_GLOBAL = "follow-global";
+var sideAppOptions = () => SIDE_APP_MODES.map((id) => ({ value: id, label: t(SIDE_APP_LABELS[id]) }));
+var ownSideAppWindow = () => typeof globalThis !== "undefined" && Boolean(globalThis.dsBotApp || globalThis.dsBotSideApp);
+var sideAppHint = (mode) => mode === "window" ? ownSideAppWindow() ? t("The Side App opens in its own window.") : t("A separate window needs the DS Bot desktop app. The panel stays docked here.") : t("Where the Side App opens. A Bot or group chat can set its own.");
 var KINDS2 = [["none", "None"], ["color", "Color"], ["gradient", "Gradient"], ["image", "Picture"]];
 var FITS2 = [["cover", "Fill"], ["contain", "Fit"], ["tile", "Tile"]];
 var UI_FONT_PRESETS = ["PingFang SC", "SF Pro Text", "Inter", "Noto Sans SC", "HarmonyOS Sans SC", "Segoe UI", "Microsoft YaHei", "Helvetica Neue", "LXGW WenKai"];
@@ -82387,6 +82592,21 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     ),
     (0, import_react61.createElement)(
       Section2,
+      { key: "side-app-layout" },
+      (0, import_react61.createElement)(
+        Row4,
+        { label: t("Side App layout"), hint: sideAppHint(modeOf2(prefs.sideAppLayout)), settingId: "side-app-layout" },
+        (0, import_react61.createElement)(SelectMenu, {
+          label: t("Side App layout"),
+          value: modeOf2(prefs.sideAppLayout),
+          disabled: readOnly,
+          options: sideAppOptions(),
+          onChange: (layout) => run2(actions.setPrefs({ sideAppLayout: layout }))
+        })
+      )
+    ),
+    (0, import_react61.createElement)(
+      Section2,
       { key: "background", title: t("Window background"), settingId: "window-background" },
       (0, import_react61.createElement)(BackgroundEditor, { value: appearance.background, disabled: readOnly, save: (background) => set({ background }), actions, run: run2, Row: Row4, Choice: Choice4 }),
       ownWindow ? (0, import_react61.createElement)(
@@ -82450,6 +82670,28 @@ function ChatBackgroundSection({ owner, ownerKind, actions, run: run2, Section: 
     Section2,
     { title: t("Chat background") },
     (0, import_react61.createElement)(BackgroundEditor, { value: readAppearance({ background: owner.background }).background, disabled, save, actions, run: run2, Row: Row4, Choice: Choice4 })
+  );
+}
+function SideAppLayoutSection({ owner, ownerKind, actions, run: run2, Section: Section2, Row: Row4 = PlainRow, prefs, disabled = false }) {
+  const own = modeValue(owner.sideAppLayout);
+  const global = modeOf2(prefs?.sideAppLayout);
+  const shown = own ?? global;
+  const save = (layout) => run2(actions.setChatSideAppLayout({ [ownerKind === "room" ? "roomId" : "botId"]: owner.id, layout }));
+  const hint = shown === "window" ? sideAppHint("window") : own === null ? t("Following global: {mode}", { mode: t(SIDE_APP_LABELS[global]) }) : sideAppHint(own);
+  return (0, import_react61.createElement)(
+    Section2,
+    { title: t("Side App layout") },
+    (0, import_react61.createElement)(
+      Row4,
+      { label: t("Side App layout"), hint },
+      (0, import_react61.createElement)(SelectMenu, {
+        label: t("Side App layout"),
+        value: own ?? FOLLOW_GLOBAL,
+        disabled,
+        options: [{ value: FOLLOW_GLOBAL, label: t("Follow global") }, ...sideAppOptions()],
+        onChange: (value) => save(value === FOLLOW_GLOBAL ? null : value)
+      })
+    )
   );
 }
 function DeriveColors({ colors, teamAccent, mode, save, disabled = false }) {
@@ -83098,6 +83340,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     ),
     // The Main Bot tile is always first and always shown, like in the context menu.
     (0, import_react65.createElement)(ChatBackgroundSection, { owner: bot, ownerKind: "bot", actions, run: run2, Section: SettingCard, disabled: readOnly }),
+    (0, import_react65.createElement)(SideAppLayoutSection, { owner: bot, ownerKind: "bot", actions, run: run2, Section: SettingCard, prefs: roster.prefs, disabled: readOnly }),
     isTile ? null : (0, import_react65.createElement)(
       SettingCard,
       { title: t("Sidebar") },
@@ -93751,7 +93994,7 @@ function BootFailed({ actions }) {
     typeof actions.setSurface === "function" ? (0, import_react80.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch to classic Agent mode")) : null
   );
 }
-var SIDEBAR_ROSTER_FIELDS = "ready readOnly mainBotId mainBotIds bots rooms agents sections byId roomsById agentsById agentOf exchangeTurns secretRequests inbox botTails cloudAuth".split(" ");
+var SIDEBAR_ROSTER_FIELDS = "ready readOnly mainBotId mainBotIds bots rooms agents sections byId roomsById agentsById agentOf exchangeTurns secretRequests inbox botTails cloudAuth prefs".split(" ");
 function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props;
   const listRef = (0, import_react80.useRef)(null);
@@ -93769,12 +94012,14 @@ function TeamSidebar(props) {
   props.useRegistry((value) => value);
   const frameSnap = props.useFrame ? props.useFrame((value) => value) : { viewport: typeof window === "undefined" ? 0 : window.innerWidth, sidebarWidth: FALLBACK_SIDEBAR_WIDTH, collapsedWidth: 0 };
   const pref = props.useSidebarPref ? props.useSidebarPref((value) => value) : "open";
-  const layout = frameLayout({
+  const layout = sideAppFrame({
     viewport: frameSnap.viewport,
     sidebarWidth: frameSnap.sidebarWidth,
     pref,
     drawer: leftDrawer,
-    panel: details ? { view, yielded: panelYield } : null
+    panel: details && !props.sideAppWindow ? { view, yielded: panelYield } : null,
+    mode: sideAppModeOf(roster.prefs, details ? roster.byId[details] ?? roster.roomsById?.[details] : void 0),
+    chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max])
   });
   const [drag, setDrag] = (0, import_react80.useState)(null);
   const mode = layout.left === "hidden" ? "hidden" : drag?.left ?? layout.left;
@@ -94021,7 +94266,7 @@ function TeamSidebar(props) {
     if (!panel || panel.isConnected === false || panel.hasAttribute?.("data-leaving")) return;
     const column = document.querySelector?.("[data-bt-center]");
     if (!column) return;
-    const current2 = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0;
+    const current2 = (parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0) - (chatRoom.workbenchLeft() ?? 0);
     const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current2);
     if (next - current2 < 0.5) return;
     if (state) state.finalMargin = next;
@@ -96357,7 +96602,7 @@ var PAD = 6;
 var PAD_COMPACT = 4;
 var EDGE2 = 12;
 var GAP2 = 12;
-function clamp4(value, min, max) {
+function clamp5(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 function sameSpot(a, b2) {
@@ -96509,16 +96754,16 @@ function computeCardLayout(spot, cardW, cardH) {
   const spotCenterY = top + height / 2;
   const alignedLeft = () => {
     if (width > dialogW * 0.6 || width >= cardW) {
-      return Math.round(clamp4(spotCenterX - cardW / 2, EDGE2, maxLeft));
+      return Math.round(clamp5(spotCenterX - cardW / 2, EDGE2, maxLeft));
     }
     if (right > dialogW - 180) {
-      return Math.round(clamp4(right - cardW, EDGE2, maxLeft));
+      return Math.round(clamp5(right - cardW, EDGE2, maxLeft));
     }
-    return Math.round(clamp4(left, EDGE2, maxLeft));
+    return Math.round(clamp5(left, EDGE2, maxLeft));
   };
   if (left < 220 && width < 260 && right + GAP2 + cardW <= dialogW - EDGE2) {
     const cardLeft = Math.round(right + GAP2);
-    const cardTop = Math.round(clamp4(top, EDGE2, maxTop));
+    const cardTop = Math.round(clamp5(top, EDGE2, maxTop));
     return { style: { left: cardLeft, top: cardTop }, side: "left" };
   }
   if (bottom + GAP2 + cardH <= dialogH - EDGE2) {
@@ -96533,12 +96778,12 @@ function computeCardLayout(spot, cardW, cardH) {
   }
   if (left - GAP2 - cardW >= EDGE2) {
     const cardLeft = Math.round(left - GAP2 - cardW);
-    const cardTop = Math.round(clamp4(spotCenterY - cardH / 2, EDGE2, maxTop));
+    const cardTop = Math.round(clamp5(spotCenterY - cardH / 2, EDGE2, maxTop));
     return { style: { left: cardLeft, top: cardTop }, side: "right" };
   }
   if (right + GAP2 + cardW <= dialogW - EDGE2) {
     const cardLeft = Math.round(right + GAP2);
-    const cardTop = Math.round(clamp4(spotCenterY - cardH / 2, EDGE2, maxTop));
+    const cardTop = Math.round(clamp5(spotCenterY - cardH / 2, EDGE2, maxTop));
     return { style: { left: cardLeft, top: cardTop }, side: "left" };
   }
   const spaceBelow = dialogH - EDGE2 - (bottom + GAP2);
@@ -96615,7 +96860,7 @@ function SettingsTour({ tour, currentPage, mountedPages = null, dialogRef, hasPr
   }, [tour?.mode, onDismiss]);
   const goTo = (0, import_react84.useCallback)((nextIndex) => {
     if (!active) return;
-    setStepState({ key: tourKey, index: clamp4(nextIndex, 0, steps.length - 1) });
+    setStepState({ key: tourKey, index: clamp5(nextIndex, 0, steps.length - 1) });
   }, [active, tourKey, steps.length]);
   const next = (0, import_react84.useCallback)(() => {
     if (!active) return;
@@ -102384,6 +102629,7 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
       ))
     ),
     (0, import_react96.createElement)(ChatBackgroundSection, { owner: room2, ownerKind: "room", actions, run: run2, Section: SettingCard, disabled: readOnly }),
+    (0, import_react96.createElement)(SideAppLayoutSection, { owner: room2, ownerKind: "room", actions, run: run2, Section: SettingCard, prefs: roster.prefs, disabled: readOnly }),
     (0, import_react96.createElement)(
       SettingCard,
       { title: t("Sidebar") },
@@ -122091,6 +122337,7 @@ var SEARCH_ENTRIES = [
   { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindowOrDshItem: "font-size", keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放 字太小 字太大 调大 调小" },
   { id: "line-height", label: "Line height", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "line-height", requiresOwnWindow: true, keywords: "line height spacing leading text 行高 行距 文字间距" },
   { id: "density", label: "Density", group: "Appearance", page: "appearance", icon: "appearance", settingId: "density", keywords: "density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距" },
+  { id: "side-app-layout", label: "Side App layout", group: "Appearance", page: "appearance", icon: "appearance", settingId: "side-app-layout", keywords: "side app layout sidebar drawer workbench full screen window 侧边应用布局 侧边栏 抽屉 工作台 全屏 独立小窗" },
   { id: "window-background", label: "Window background", group: "Appearance", page: "appearance", icon: "appearance", settingId: "window-background", keywords: "background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度" },
   { id: "window-material", label: "Window material", group: "Appearance", section: "Window background", page: "appearance", icon: "appearance", settingId: "window-material", requiresOwnWindow: true, keywords: "window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果" },
   { id: "layout", label: "Message layout", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "message-layout", keywords: "message layout bubble flat width 消息布局 气泡 平铺 排版 text width 正文宽度" },
@@ -122529,7 +122776,7 @@ var THEME_COLORS = { bg: ["colors-bg", "Background color"], text: ["colors-text"
 var prefersDark = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches === true;
 function prefsSaver({ prefs, themes, mode, actions }) {
   const current2 = themes[prefs.theme] ? prefs.theme : "deepseek";
-  const modeOf2 = { light: "light", dark: "dark", system: prefersDark() ? "dark" : "light" };
+  const modeOf3 = { light: "light", dark: "dark", system: prefersDark() ? "dark" : "light" };
   const stored = (theme) => ({ label: theme.label, light: theme.light, dark: theme.dark });
   let touched;
   return async (parts) => {
@@ -122543,7 +122790,7 @@ function prefsSaver({ prefs, themes, mode, actions }) {
     }
     const id = themes[patch.theme] ? patch.theme : current2;
     const theme = themes[id];
-    const side2 = modeOf2[patch.appearance?.mode] ?? mode;
+    const side2 = modeOf3[patch.appearance?.mode] ?? mode;
     let colors = theme[side2];
     const basics = Object.fromEntries(["bg", "text"].filter((key) => picked[key]).map((key) => [key, picked[key]]));
     if (Object.keys(basics).length > 0) colors = moveBasics(colors, basics);
@@ -123896,7 +124143,7 @@ var STARS = [[65, 79, 4], [304, 61, 5], [123, 42, 2], [344, 113, 3], [96, 128, 2
 // src/client/release-arc.js
 var import_react125 = require("react");
 var wrap3 = (n, count) => (n % count + count) % count;
-var clamp5 = (x) => Math.max(-1, Math.min(1, x));
+var clamp6 = (x) => Math.max(-1, Math.min(1, x));
 function useReleaseArc(cards, leaving) {
   const count = cards.length;
   const ids = cards.map((card) => card.id).join(",");
@@ -123921,15 +124168,15 @@ function useReleaseArc(cards, leaving) {
     function paint() {
       slides.forEach((node, i) => {
         const d = deltaTo(i);
-        const distance2 = Math.abs(d);
-        const edge = Math.max(0, Math.min(1, (1.5 - distance2) * 2));
+        const distance3 = Math.abs(d);
+        const edge = Math.max(0, Math.min(1, (1.5 - distance3) * 2));
         node.style.visibility = edge ? "" : "hidden";
         if (!edge) return;
-        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance2));
+        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance3));
         const radius = step / Math.sin(angle);
         const x = radius * Math.sin(angle * d);
         const y = radius * (1 - Math.cos(angle * d));
-        node.style.transform = distance2 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
+        node.style.transform = distance3 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
         node.style.opacity = String(edge);
         node.style.setProperty("--rn-light", String(0.75 + 0.25 * focus));
       });
@@ -123949,17 +124196,17 @@ function useReleaseArc(cards, leaving) {
       stop();
       target = count < 3 ? Math.max(0, Math.min(count - 1, next)) : next;
       setIndex(wrap3(target, count));
-      const from = position, distance2 = target - from;
-      const curve = springFrom(SPRING_SLIDE, distance2 * step, speed * step);
+      const from = position, distance3 = target - from;
+      const curve = springFrom(SPRING_SLIDE, distance3 * step, speed * step);
       const start = window.performance.now();
       function tick2(now3) {
         const elapsed = now3 - start;
-        if (!distance2 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
+        if (!distance3 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
           target = position = wrap3(target, count);
           speed = animation = 0;
         } else {
-          position = from + distance2 * curve.progress(elapsed);
-          speed = distance2 * curve.speed(elapsed);
+          position = from + distance3 * curve.progress(elapsed);
+          speed = distance3 * curve.speed(elapsed);
           animation = window.requestAnimationFrame(tick2);
         }
         paint();
@@ -123991,8 +124238,8 @@ function useReleaseArc(cards, leaving) {
       const box = root.getBoundingClientRect();
       if (!box.width || !box.height) return;
       if (!reducedEffects() && !animation && !wheelTimer) {
-        root.style.setProperty("--rn-x", String(clamp5(2 * (event.clientX - box.left) / box.width - 1)));
-        root.style.setProperty("--rn-y", String(clamp5(2 * (event.clientY - box.top) / box.height - 1)));
+        root.style.setProperty("--rn-x", String(clamp6(2 * (event.clientX - box.left) / box.width - 1)));
+        root.style.setProperty("--rn-y", String(clamp6(2 * (event.clientY - box.top) / box.height - 1)));
       }
       if (!drag) return;
       const dx = event.clientX - drag.x;
@@ -124034,7 +124281,7 @@ function useReleaseArc(cards, leaving) {
         else if (held.slide >= 0 && Math.abs(dx) < 5) settle(Math.round(position + deltaTo(held.slide)));
         return;
       }
-      speed = clamp5(speed / 5) * 5 * Math.exp(-(event.timeStamp - held.time) / 75);
+      speed = clamp6(speed / 5) * 5 * Math.exp(-(event.timeStamp - held.time) / 75);
       let next = Math.round(position + speed * 0.14);
       if (next === Math.round(held.origin) && Math.abs(position - held.origin) > 0.18) next -= Math.sign(dx);
       settle(next);
@@ -126690,8 +126937,8 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
   }
   const platforms = normalizeStringEnumList(raw.platforms, ANNOUNCEMENT_PLATFORMS, { strict, field: "platforms", context: entryCtx });
   if (platforms === null) return null;
-  const channels2 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
-  if (channels2 === null) return null;
+  const channels3 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
+  if (channels3 === null) return null;
   let minVersion;
   if (raw.minVersion !== void 0) {
     minVersion = cleanSemver(raw.minVersion);
@@ -126740,7 +126987,7 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
       rawSeverity
     ),
     ...platforms ? { platforms } : {},
-    ...channels2 ? { channels: channels2 } : {},
+    ...channels3 ? { channels: channels3 } : {},
     ...minVersion ? { minVersion } : {},
     ...maxVersion ? { maxVersion } : {},
     locales
@@ -143255,15 +143502,29 @@ function replaceTab(subject, oldKey, newKey) {
   if (next !== order) saveOrder(subject, next);
 }
 var orders = null;
+var ordersRaw = void 0;
 var readOrders = () => {
-  if (orders !== null) return orders;
-  orders = /* @__PURE__ */ Object.create(null);
+  let raw;
+  let readable = false;
   try {
-    const saved = JSON.parse(globalThis.localStorage?.getItem(STORAGE.panelTabs) ?? "null");
-    for (const [subject, keys] of Object.entries(saved ?? {})) {
-      if (Array.isArray(keys)) orders[subject] = keys.filter((key) => typeof key === "string");
+    const store = globalThis.localStorage;
+    if (typeof store?.getItem === "function") {
+      raw = store.getItem(STORAGE.panelTabs);
+      readable = true;
     }
   } catch {
+  }
+  if (orders !== null && (!readable || raw === ordersRaw)) return orders;
+  orders = /* @__PURE__ */ Object.create(null);
+  if (readable) {
+    ordersRaw = raw;
+    try {
+      const saved = JSON.parse(raw ?? "null");
+      for (const [subject, keys] of Object.entries(saved ?? {})) {
+        if (Array.isArray(keys)) orders[subject] = keys.filter((key) => typeof key === "string");
+      }
+    } catch {
+    }
   }
   return orders;
 };
@@ -143278,8 +143539,10 @@ function saveOrder(subject, order) {
   map[subject] = bounded2;
   const keys = Object.keys(map);
   while (keys.length > MAX_STORED_SUBJECTS) delete map[keys.shift()];
+  const serialized = JSON.stringify(map);
   try {
-    globalThis.localStorage?.setItem(STORAGE.panelTabs, JSON.stringify(map));
+    globalThis.localStorage?.setItem(STORAGE.panelTabs, serialized);
+    ordersRaw = serialized;
   } catch {
   }
 }
@@ -144236,15 +144499,15 @@ function AskCard({ pick: pick2, onClose, onAdd, onSend }) {
   const box = (0, import_react166.useRef)(null);
   const [pos, setPos] = (0, import_react166.useState)(() => ({ left: pick2.left, top: pick2.top }));
   (0, import_react166.useLayoutEffect)(() => {
-    const clamp6 = () => {
+    const clamp7 = () => {
       const node = box.current;
       if (!node) return;
       const next = clampAskPosition(pick2.left, pick2.top, node.offsetWidth, node.offsetHeight, window.innerWidth, window.innerHeight);
       setPos((prev) => prev.left === next.left && prev.top === next.top ? prev : next);
     };
-    clamp6();
-    window.addEventListener("resize", clamp6);
-    return () => window.removeEventListener("resize", clamp6);
+    clamp7();
+    window.addEventListener("resize", clamp7);
+    return () => window.removeEventListener("resize", clamp7);
   }, [pick2.left, pick2.top]);
   (0, import_react166.useEffect)(() => {
     field.current?.focus();
@@ -145326,8 +145589,9 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
     pruneClosed(false);
   });
   const closeActive = (0, import_react167.useRef)(null);
-  closeActive.current = (expectedKey) => {
+  closeActive.current = (expectedKey, expectedSubject) => {
     if (!activeTab?.closable) return false;
+    if (expectedSubject !== void 0 && subject !== expectedSubject) return false;
     if (expectedKey !== void 0 && activeTab.key !== expectedKey) return false;
     closeTab(activeTab);
     return true;
@@ -145335,7 +145599,7 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
   (0, import_react167.useLayoutEffect)(() => {
     const slot = workspace?.closeActiveRef;
     if (!slot) return void 0;
-    const run2 = (expectedKey) => closeActive.current(expectedKey);
+    const run2 = (expectedKey, expectedSubject) => closeActive.current(expectedKey, expectedSubject);
     slot.current = run2;
     return () => {
       if (slot.current === run2) slot.current = null;
@@ -146329,7 +146593,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     )
   );
 }
-function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [], workerTabs = [] }) {
+function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sidebar", fixedColumn, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [], workerTabs = [] }) {
   (0, import_react167.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const bot = roster.byId[pane.id];
   const roomSubject = roster.roomsById?.[pane.id];
@@ -146387,12 +146651,42 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   const [landed, setLanded] = (0, import_react167.useState)(false);
   const [settling, setSettling] = (0, import_react167.useState)(false);
   const [width, setWidth] = (0, import_react167.useState)(savedWidth);
+  const [drawerWidth, setDrawerWidth] = (0, import_react167.useState)(() => readGeometry(DRAWER_WIDTH_KEY, null, [240, 4096]));
+  const [chatWidth, setChatWidth] = (0, import_react167.useState)(() => readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max]));
   const [dragging, setDragging] = (0, import_react167.useState)(false);
   const [resizing, setResizing] = (0, import_react167.useState)(false);
   const instant = dragging || resizing;
   const [reading, setReading] = (0, import_react167.useState)(false);
+  const [revealed, setRevealed] = (0, import_react167.useState)(false);
+  const [dismissed, setDismissed] = (0, import_react167.useState)(false);
+  const [prevLeaving, setPrevLeaving] = (0, import_react167.useState)(leaving);
+  const reopened = prevLeaving && !leaving;
+  if (prevLeaving !== leaving) {
+    setPrevLeaving(leaving);
+    if (reopened) {
+      setRevealed(false);
+      setDismissed(false);
+    }
+  }
+  (0, import_react167.useEffect)(() => {
+    setRevealed(false);
+    setDismissed(false);
+  }, [mode, pane.id]);
+  const effectiveRevealed = reopened ? false : revealed;
+  const effectiveDismissed = reopened ? false : dismissed;
+  const covering = overlay || mode === "fullscreen";
+  const revealable = room2 >= panelMinWidthOf(view) + SIDE_MIN_CHAT;
+  const placement = effectiveRevealed && covering ? "sidebar" : mode;
+  const covers = !effectiveRevealed && covering;
+  const blocking = covers && !effectiveDismissed;
+  (0, import_react167.useEffect)(() => {
+    if (!effectiveRevealed || revealable) return;
+    setRevealed(false);
+    setDismissed(true);
+    (actions.closePanel ?? actions.closeOverlay)?.();
+  }, [effectiveRevealed, revealable, actions]);
   const defaultWidth = defaultWidthOf(view);
-  const panelWidth = fitWidth(width ?? defaultWidth, widthRange(view, room2));
+  const panelWidth = placement === "drawer" ? fitWidth(drawerWidth ?? defaultWidth, coverRangeOf(view, room2)) : fitWidth(width ?? defaultWidth, widthRange(view, room2));
   (0, import_react167.useLayoutEffect)(() => {
     if (width !== null) return;
     if (view !== "details" && view !== "side") setWidth(defaultWidthOf(view));
@@ -146403,22 +146697,87 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   const [last, setLast] = (0, import_react167.useState)({ view, width: panelWidth });
   if (last.view !== view || last.width !== panelWidth) {
     setLast({ view, width: panelWidth });
-    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !overlay);
+    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !covers && placement !== "workbench");
   }
   const shownView = (0, import_react167.useRef)(view);
   (0, import_react167.useLayoutEffect)(() => {
     const switched = settling && shownView.current !== view;
     shownView.current = view;
     if (switched) chatRoom.hold(true);
-    chatRoom.setRight(leaving || overlay ? null : panelWidth);
+    chatRoom.setRight(leaving || covers || placement !== "sidebar" ? null : panelWidth);
     if (switched) chatRoom.hold(false);
-  }, [view, panelWidth, leaving, overlay]);
-  const dragCleanup = (0, import_react167.useRef)(null);
-  useEscape(() => actions.closeOverlay(), !leaving, { priority: ESCAPE_PRIORITY.PANEL });
+  }, [view, panelWidth, leaving, covers, placement]);
+  (0, import_react167.useLayoutEffect)(() => {
+    const node = root.current;
+    if (placement !== "workbench" || leaving || covers || !node) {
+      chatRoom.setWorkbenchLeft(null);
+      return void 0;
+    }
+    const sync = () => chatRoom.setWorkbenchLeft(node.getBoundingClientRect().width);
+    sync();
+    const observer2 = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
+    observer2?.observe(node);
+    return () => {
+      observer2?.disconnect();
+      chatRoom.setWorkbenchLeft(null);
+    };
+  }, [placement, leaving, covers, pane.id, fixedColumn, dragging]);
   const opener2 = (0, import_react167.useRef)(null);
   (0, import_react167.useLayoutEffect)(() => {
     opener2.current = openerBeforeOpen({ panel: root.current, active: typeof document === "undefined" ? null : document.activeElement });
   }, []);
+  (0, import_react167.useLayoutEffect)(() => {
+    if (!blocking || leaving || typeof document === "undefined") return void 0;
+    const selector = '.bt-leftcol, .bt-title-toggle, .dsb-frame[data-surface="agent"] > .dsb-side, [data-bt-center]';
+    const held = /* @__PURE__ */ new Set();
+    const syncInert = () => {
+      const current2 = new Set(document.querySelectorAll(selector));
+      for (const element of current2) {
+        if (!held.has(element)) {
+          acquireInert(element);
+          held.add(element);
+        }
+      }
+      for (const element of held) {
+        if (!current2.has(element)) {
+          releaseInert(element);
+          held.delete(element);
+        }
+      }
+    };
+    syncInert();
+    let observer2 = null;
+    if (typeof MutationObserver === "function" && document.body) {
+      observer2 = new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.type !== "childList") continue;
+          const target = record.target;
+          if (target !== document.body && target?.nodeType === 1 && target.closest?.("[data-bt-flow], [data-bt-scroll], [data-bt-composer]")) continue;
+          syncInert();
+          return;
+        }
+      });
+      observer2.observe(document.body, { childList: true, subtree: true });
+    }
+    return () => {
+      observer2?.disconnect();
+      for (const element of held) releaseInert(element);
+      held.clear();
+    };
+  }, [blocking, leaving, pane.id]);
+  (0, import_react167.useEffect)(() => {
+    if (placement !== "drawer" || leaving || covers || typeof document === "undefined") return void 0;
+    const onDown = (event) => {
+      const target = event.target;
+      if (!(target instanceof Element) || root.current?.contains(target)) return;
+      if (target.closest('[data-panel-opener], [role="dialog"], [role="listbox"], [role="menu"], .bt-menu, .bt-settings, .bt-ui-dialog-mask, .bt-scrim, .bt-sapp-pill, .bt-sapp-ask')) return;
+      actions.closeOverlay?.();
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [placement, leaving, covers, actions]);
+  const dragCleanup = (0, import_react167.useRef)(null);
+  useEscape(() => actions.closeOverlay(), !leaving, { priority: ESCAPE_PRIORITY.PANEL });
   (0, import_react167.useLayoutEffect)(() => {
     if (!leaving || typeof document === "undefined") return;
     const target = focusTargetOnClose({ panel: root.current, active: document.activeElement, opener: opener2.current, find: (selector) => document.querySelector(selector) });
@@ -146427,6 +146786,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   (0, import_react167.useEffect)(() => () => {
     dragCleanup.current?.();
     chatRoom.setRight(null);
+    chatRoom.setWorkbenchLeft(null);
     chatRoom.hold(false);
   }, []);
   const mounted2 = (0, import_react167.useRef)(false);
@@ -146582,8 +146942,17 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
         return actions[name](...args);
       };
     }
+    if (actions.draftInsert) {
+      next.draftInsert = (...args) => {
+        if (covering && !revealable) {
+          setDismissed(true);
+          (actions.closePanel ?? actions.closeOverlay)?.();
+        } else if (covering) setRevealed(true);
+        return actions.draftInsert(...args);
+      };
+    }
     return next;
-  }, [actions]);
+  }, [actions, covering, revealable]);
   (0, import_react167.useLayoutEffect)(() => {
     const note = intent.current;
     intent.current = null;
@@ -146603,25 +146972,31 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
     if (instant || leaving) flight.finish();
   }, [instant, leaving]);
   (0, import_react167.useEffect)(() => flight.finish, []);
+  const resizeState = (0, import_react167.useRef)({ placement, covers, leaving });
+  resizeState.current = { placement, covers, leaving };
+  (0, import_react167.useLayoutEffect)(() => {
+    if (leaving || covers || placement === "fullscreen" || placement === "window") dragCleanup.current?.();
+  }, [leaving, covers, placement]);
   const startResize = (event) => {
-    if (event.button !== 0 || leaving || overlay) return;
+    if (event.button !== 0 || leaving || covers || placement === "fullscreen" || placement === "window") return;
     event.preventDefault();
     const panel = root.current;
     const grip = event.currentTarget;
     grip.setPointerCapture?.(event.pointerId);
-    const range = widthRange(view, room2);
-    const from = { x: event.clientX, width: panelWidth };
-    let next = panelWidth;
+    const startPlacement = placement;
+    const workbench = startPlacement === "workbench";
+    const drawer = startPlacement === "drawer";
+    const range = workbench ? [WORKBENCH_CHAT.min, Math.max(WORKBENCH_CHAT.min, Math.min(WORKBENCH_CHAT.max, window.innerWidth - panel.getBoundingClientRect().left - panelMinWidthOf(view)))] : drawer ? coverRangeOf(view, room2) : widthRange(view, room2);
+    const from = { x: event.clientX, width: workbench ? chatWidth : panelWidth };
+    let next = from.width;
     setDragging(true);
     setSettling(false);
     chatRoom.hold(true);
-    const columns2 = chatRoom.columns();
+    const columns2 = workbench || drawer ? [] : chatRoom.columns();
     for (const column of columns2) chatRoom.setColumnTransition(column, "none");
-    const onMove = (move) => {
-      next = fitWidth(from.width + from.x - move.clientX, range);
-      panel.style.width = `${next}px`;
-      if (columns2.length === 0) chatRoom.setRight(next);
-      for (const column of columns2) column.style.setProperty("margin-right", `${next}px`, "important");
+    const dragInvalid = () => {
+      const cur = resizeState.current;
+      return cur.leaving || cur.covers || cur.placement !== startPlacement;
     };
     const ends = ["pointerup", "pointercancel", "lostpointercapture"];
     const cleanup = () => {
@@ -146632,20 +147007,65 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       chatRoom.clearColumnTransitions(columns2);
       panel?.style.removeProperty("width");
     };
-    const onEnd = (end) => {
-      if (end.type === "pointerup") onMove(end);
+    const cancelDrag = () => {
       cleanup();
-      chatRoom.setRight(next);
-      panel?.style.setProperty("--bt-panel-w", `${next}px`);
+      if (workbench) {
+        panel?.style.removeProperty("--bt-workbench-chat");
+        chatRoom.setWorkbenchLeft(null);
+      }
+      chatRoom.hold(false);
+      setDragging(false);
+    };
+    const onMove = (move) => {
+      if (dragInvalid()) {
+        cancelDrag();
+        return;
+      }
+      next = workbench ? fitWidth(from.width - (move.clientX - from.x), range) : fitWidth(from.width + from.x - move.clientX, range);
+      if (workbench) {
+        panel.style.setProperty("--bt-workbench-chat", `${next}px`);
+        chatRoom.setWorkbenchLeft(panel.getBoundingClientRect().width);
+        return;
+      }
+      panel.style.width = `${next}px`;
+      if (drawer) return;
+      if (columns2.length === 0) chatRoom.setRight(next);
+      for (const column of columns2) column.style.setProperty("margin-right", `${next}px`, "important");
+    };
+    const onEnd = (end) => {
+      if (dragInvalid()) {
+        cancelDrag();
+        return;
+      }
+      if (end.type === "pointerup") onMove(end);
+      if (dragInvalid()) {
+        cancelDrag();
+        return;
+      }
+      cleanup();
+      if (!workbench) {
+        if (!drawer) chatRoom.setRight(next);
+        panel?.style.setProperty("--bt-panel-w", `${next}px`);
+      }
       setDragging(false);
       if (next === from.width) return;
+      if (workbench) {
+        setChatWidth(next);
+        writeGeometry(WORKBENCH_CHAT_KEY, next);
+        return;
+      }
+      if (drawer) {
+        setDrawerWidth(next);
+        writeGeometry(DRAWER_WIDTH_KEY, next);
+        return;
+      }
       setWidth(next);
       try {
         localStorage.setItem(WIDTH_KEY, String(next));
       } catch {
       }
     };
-    dragCleanup.current = cleanup;
+    dragCleanup.current = cancelDrag;
     grip.addEventListener("pointermove", onMove);
     for (const name of ends) grip.addEventListener(name, onEnd);
   };
@@ -146653,7 +147073,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   const activeFileLabel = activeFileApp && typeof activeFileApp.label === "function" ? activeFileApp.label({ tab: fileTab }) : activeFileApp?.label ?? fileTab?.displayPath;
   const customAppLabel = customSideApp ? typeof customSideApp.label === "function" ? customSideApp.label({ subject: pane.id, roster }) : customSideApp.label ?? customSideApp.id : null;
   const viewLabel = view === "browser" ? bot ? t("{name}'s browser", { name: bot.name }) : t("Browser") : view === "side" ? t("Side chat") : view === "worker" ? workers.find((tab) => tab.id === pane.worker).title : fileTab ? activeFileLabel : customSideApp ? customAppLabel : view === "workspace" ? activeWsTab?.label || t("Workspace") : t("Conversation details");
-  const setMode = (mode) => actions.setSideAppMode(pane.id, fileTab.key, mode);
+  const setMode = (mode2) => actions.setSideAppMode(pane.id, fileTab.key, mode2);
   const openFile = (path2) => actions.openSideApp(pane.id, { v: 1, app: "reader", workspaceTag: fileTab.workspaceTag, displayPath: path2, sessionId: fileTab.sessionId });
   return (0, import_react167.createElement)(
     "aside",
@@ -146668,13 +147088,21 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       "data-settling": settling || void 0,
       "data-instant": instant || void 0,
       "data-dragging": dragging || void 0,
-      "data-overlay": overlay || void 0,
-      style: { "--bt-panel-w": `${panelWidth}px` },
+      "data-overlay": covers || void 0,
+      "data-mode": placement,
+      style: { "--bt-panel-w": `${panelWidth}px`, "--bt-workbench-chat": placement === "workbench" && !covers && !leaving ? `${chatWidth}px` : void 0, "--bt-left-inset": fixedColumn === void 0 ? void 0 : `${fixedColumn}px` },
       onTransitionEnd: (event) => {
         if (!leaving && event.target === event.currentTarget && event.propertyName === "transform") setLanded(true);
       }
     },
-    leaving || overlay ? null : (0, import_react167.createElement)("div", { className: "bt-panel-grip", role: "separator", "aria-orientation": "vertical", "aria-label": t("Resize panel"), onPointerDown: startResize }),
+    leaving || covers || placement === "fullscreen" || placement === "window" ? null : (0, import_react167.createElement)("div", {
+      className: "bt-panel-grip",
+      role: "separator",
+      "aria-orientation": "vertical",
+      "aria-label": t("Resize panel"),
+      "data-edge": placement === "workbench" ? "right" : void 0,
+      onPointerDown: startResize
+    }),
     // Over the whole window while dragging: the cursor stays a resize cursor and the
     // pages underneath (the chat, the guest) see no pointer.
     dragging ? (0, import_react_dom24.createPortal)((0, import_react167.createElement)("div", { className: "bt-drag-shield", "aria-hidden": true }), document.body) : null,
@@ -146734,7 +147162,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
         })
       );
     }),
-    view === "worker" ? null : view === "workspace" ? !hasWs ? (0, import_react167.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react167.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : fileTab && typeof activeFileApp?.render === "function" ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id }) : customSideApp ? (0, import_react167.createElement)("div", { key: `side-app:${customSideApp.id}`, className: "bt-panel-view" }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus })) : view === "side" && sideChat ? (0, import_react167.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react167.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react167.createElement)(
+    view === "worker" ? null : view === "workspace" ? !hasWs ? (0, import_react167.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react167.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions: panelActions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : fileTab && typeof activeFileApp?.render === "function" ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id }) : customSideApp ? (0, import_react167.createElement)("div", { key: `side-app:${customSideApp.id}`, className: "bt-panel-view" }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus })) : view === "side" && sideChat ? (0, import_react167.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react167.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react167.createElement)(
       "div",
       { key: `details:${subjectId}:${pane.renaming ? "rename" : ""}:${pane.tab ?? ""}`, className: "bt-panel-view" },
       (0, import_react167.createElement)(DetailsDrawer, {
@@ -147306,14 +147734,17 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     if (current2) actions.followPanel?.(current2);
   }, [current2]);
   const open = ui.details ? { id: ui.details, view: ui.view ?? "details", renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, fileTab: ui.fileTab, worker: ui.worker } : null;
-  const layout = frameLayout({
+  const mode = sideAppModeOf(roster.prefs, open ? roster.byId[open.id] ?? roster.roomsById[open.id] : void 0);
+  const layout = sideAppFrame({
     viewport: frameSnap.viewport,
     sidebarWidth: frameSnap.sidebarWidth,
     pref,
     drawer: ui.leftDrawer === true,
-    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null
+    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null,
+    mode,
+    chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max])
   });
-  const shown = open !== null && layout.panel !== "folded" ? open : null;
+  const shown = open !== null && layout.panel !== "folded" ? { pane: open, room: layout.room, overlay: layout.panel === "overlay", mode: drawnMode(mode) } : null;
   const [kept, setKept] = (0, import_react170.useState)(shown);
   (0, import_react170.useEffect)(() => {
     if (shown) {
@@ -147322,8 +147753,9 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     }
     const timer3 = setTimeout(() => setKept(null), reducedMotion() ? 0 : PANEL_LINGER_MS);
     return () => clearTimeout(timer3);
-  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.fileTab, ui.worker, shown === null]);
-  const pane = shown ?? kept;
+  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.fileTab, ui.worker, shown?.room, shown?.overlay, shown?.mode]);
+  const panel = shown ?? kept;
+  const pane = panel?.pane;
   const shellHeld = useReadSettingsShellHeld((value) => value);
   const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS2);
   const memoryOwner = (id) => {
@@ -147561,7 +147993,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${pane.fileTab ?? ""}:${pane.worker ?? ""}:${workspace?.active ?? ""}`,
       onDismiss: () => actions.closePanel?.(),
       actions
-    }, (0, import_react_dom25.createPortal)((0, import_react170.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS, workerTabs: ui.workerTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
+    }, (0, import_react_dom25.createPortal)((0, import_react170.createElement)(BotPanel, { ...panel, leaving: shown === null, covered: coversConversation(ui), roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS, workerTabs: ui.workerTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
     ui.newChat ? (0, import_react170.createElement)(OverlayBoundary, {
       name: "new-chat",
       reset: `${ui.newChat}:${ui.newChatSection ?? ""}`,
@@ -149883,10 +150315,20 @@ function apply(ctx) {
     getOwnAppUpdates: () => globalThis.dsBotApp?.updates ?? null
   });
   ctx.effect(() => updateCtrl.start(), "ds-bot: update check");
-  const panelFolded = (view) => {
+  const panelFolded = (view, id) => {
     const state = ui.getSnapshot();
     const f = frame3.getSnapshot();
-    return frameLayout({ viewport: f.viewport, sidebarWidth: f.sidebarWidth, pref: sidebarPref.getSnapshot(), drawer: state.leftDrawer, panel: { view: view ?? state.view, yielded: state.panelYield === true } }).panel === "folded";
+    const team = roster.getSnapshot();
+    const subjectId = id ?? state.details;
+    const mode = sideAppModeOf(team.prefs, subjectId ? team.byId[subjectId] ?? team.roomsById[subjectId] : void 0);
+    return sideAppFrame({
+      viewport: f.viewport,
+      sidebarWidth: f.sidebarWidth,
+      pref: sidebarPref.getSnapshot(),
+      drawer: state.leftDrawer,
+      panel: { view: view ?? state.view, yielded: state.panelYield === true },
+      mode
+    }).panel === "folded";
   };
   const yieldBrowser = (state) => state.panelYield === true || panelFolded("browser");
   const browserBridge = (window.dshDesktop?.protocolVersion === 1 ? window.dshDesktop.browser : globalThis.dsBotApp?.browser) ?? null;
@@ -150875,19 +151317,35 @@ ${rules.join("\n")}` : rules.join("\n");
   };
   const installFrameSync = () => {
     let lastDetails = ui.getSnapshot().details;
+    const modeFor = (id) => {
+      const team = roster.getSnapshot();
+      return drawnMode(sideAppModeOf(team.prefs, id === null ? void 0 : team.byId[id] ?? team.roomsById[id]));
+    };
+    let lastMode = modeFor(lastDetails);
     const sync = () => {
       const s = ui.getSnapshot();
       const f = frame3.getSnapshot();
-      const opened = s.details !== null && lastDetails === null;
+      const mode = modeFor(s.details);
+      const opened = s.details !== null && (lastDetails === null || lastDetails === s.details && mode !== lastMode);
       lastDetails = s.details;
-      const layout = frameLayout({ viewport: f.viewport, sidebarWidth: f.sidebarWidth, pref: sidebarPref.getSnapshot(), drawer: s.leftDrawer === true, panel: s.details === null ? null : { view: s.view, yielded: false } });
+      lastMode = mode;
+      const layout = sideAppFrame({
+        viewport: f.viewport,
+        sidebarWidth: f.sidebarWidth,
+        pref: sidebarPref.getSnapshot(),
+        drawer: s.leftDrawer === true,
+        panel: s.details === null ? null : { view: s.view, yielded: false },
+        mode
+      });
       if (s.details === null) {
+        if (s.panelYield) actions.setPanelYield(false);
+      } else if (mode !== "sidebar") {
         if (s.panelYield) actions.setPanelYield(false);
       } else if (!s.panelYield && opened && layout.panel === "folded") actions.setPanelYield(true);
       else if (s.panelYield && layout.panel === "shown") actions.setPanelYield(false);
       if (s.leftDrawer === true && layout.left !== "drawer") actions.setLeftDrawer(false);
     };
-    const offs = [ui.subscribe(sync), frame3.subscribe(sync), sidebarPref.subscribe(sync)];
+    const offs = [ui.subscribe(sync), frame3.subscribe(sync), sidebarPref.subscribe(sync), roster.subscribe(sync)];
     return () => {
       for (const off of offs) off();
     };

@@ -92,7 +92,20 @@ function createHarness() {
       return {}
     },
     window: fakeWindow,
-    document: { body: {}, querySelectorAll: () => [] },
+    document: {
+      body: {},
+      head: { appendChild() {} },
+      documentElement: { style: { setProperty() {}, removeProperty() {} } },
+      getElementById: () => null,
+      querySelector: () => null,
+      createElement: () => {
+        const el = { id: '', textContent: '', dataset: {}, isConnected: true, remove() {}, style: { setProperty() {}, removeProperty() {} } }
+        el.sheet = { ownerNode: el, cssRules: [{ parentStyleSheet: null, style: { cssText: '', setProperty() {}, removeProperty() {} } }] }
+        el.sheet.cssRules[0].parentStyleSheet = el.sheet
+        return el
+      },
+      querySelectorAll: () => [],
+    },
     MutationObserver: class { observe() {} disconnect() {} },
     ResizeObserver: class { observe() {} disconnect() {} },
     localStorage: { getItem: () => null, setItem() {} },
@@ -1067,5 +1080,70 @@ test('PanelStrip omits browser tabs when canBrowse is false even if stale ids re
   })
   const tree = inst.render()
   assert.equal(allNodes(tree, n => Boolean(n.props?.['data-tab'])).length, 0, 'disabled browser must render zero ghost browser tabs')
+  inst.unmount()
+})
+
+test('canceling a workbench divider drag clears inline --bt-workbench-chat so resuming workbench restores chatWidth', () => {
+  const h = createHarness()
+  h.window.innerWidth = 1400
+  const { BotPanel } = h.exports
+  const styleProps = new Map()
+  const panelEl = {
+    style: {
+      setProperty(k, v) { styleProps.set(k, v) },
+      removeProperty(k) { styleProps.delete(k) },
+      getPropertyValue(k) { return styleProps.get(k) ?? '' },
+    },
+    getBoundingClientRect: () => ({ left: 260, top: 0, width: 700, height: 800, right: 960, bottom: 800 }),
+  }
+  const gripListeners = new Map()
+  const gripEl = {
+    setPointerCapture() {},
+    addEventListener(type, fn) {
+      let set = gripListeners.get(type)
+      if (!set) { set = new Set(); gripListeners.set(type, set) }
+      set.add(fn)
+    },
+    removeEventListener(type, fn) { gripListeners.get(type)?.delete(fn) },
+  }
+  const baseProps = {
+    pane: { id: 'b1', view: 'details' },
+    actions: { closePanel() {}, setPanelView() {} },
+    roster: { byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {}, prefs: {} },
+    fileTabs: [],
+    workerTabs: [],
+    mode: 'workbench',
+    room: 1400,
+    leaving: false,
+    useSessions: sel => sel({ byId: {} }),
+    useSessionStatus: sel => sel(new Map()),
+    useActivity: sel => sel({}),
+    useWork: sel => sel({}),
+    useComputer: sel => sel({}),
+    useBrowserTabs: sel => sel({}),
+    useBrowserPages: sel => sel({}),
+    useBrowserHolds: sel => sel({}),
+  }
+  const inst = h.mount(BotPanel, baseProps)
+  const initialTree = inst.render()
+  initialTree.props.ref.current = panelEl
+  const committedWidth = initialTree.props.style['--bt-workbench-chat']
+  assert.match(committedWidth, /^\d+px$/)
+
+  const grip = allNodes(initialTree, n => n.props?.className === 'bt-panel-grip')[0]
+  assert.ok(grip, 'workbench panel should render a resize grip')
+  grip.props.onPointerDown({ button: 0, pointerId: 1, clientX: 900, currentTarget: gripEl, preventDefault() {} })
+  for (const fn of gripListeners.get('pointermove') ?? []) fn({ clientX: 780 })
+  assert.notEqual(styleProps.get('--bt-workbench-chat'), committedWidth, 'dragging updates inline --bt-workbench-chat')
+  assert.ok(styleProps.has('--bt-workbench-chat'))
+
+  // Leaving mid-drag cancels the drag and must remove the stale inline --bt-workbench-chat.
+  const leavingTree = inst.render({ ...baseProps, leaving: true })
+  assert.equal(styleProps.has('--bt-workbench-chat'), false, 'cancelDrag must clear inline --bt-workbench-chat')
+  assert.equal(leavingTree.props.style['--bt-workbench-chat'], undefined, 'leaving panel omits --bt-workbench-chat so React re-applies chatWidth on resume')
+
+  // Resuming workbench layout restores the committed chatWidth (never the cancelled drag width).
+  const resumedTree = inst.render({ ...baseProps, leaving: false })
+  assert.equal(resumedTree.props.style['--bt-workbench-chat'], committedWidth)
   inst.unmount()
 })

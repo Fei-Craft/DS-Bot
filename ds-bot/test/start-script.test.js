@@ -27,6 +27,7 @@ import {
   syncPackageCopy,
   waitFirstBuild,
   watchTargets,
+  watchUiEntries,
   writeStamp,
 } from '../../scripts/start.mjs'
 
@@ -338,6 +339,28 @@ test('watchTargets watches the restart directories and ds-bot/ itself, skipping 
   assert.equal(targets.length, 5)
   assert.deepEqual(watchTargets(join(repo, 'missing-repo')), [])
 })
+
+for (const failSide of [false, true]) {
+  test(`dev watches both UI entries and closes both on ${failSide ? 'side build failure' : 'shutdown'}`, async () => {
+    const configs = []
+    const closed = []
+    const build = async ({ configFile, build }) => {
+      configs.push(configFile)
+      assert.deepEqual(build.watch, {})
+      assert.equal(build.emptyOutDir, false)
+      const watcher = new EventEmitter()
+      watcher.close = () => closed.push(configFile)
+      const fail = failSide && configs.length === 2
+      setImmediate(() => watcher.emit('event', fail ? { code: 'ERROR', error: new Error('side failed') } : { code: 'END' }))
+      return watcher
+    }
+    const pending = watchUiEntries('app', build)
+    if (failSide) await assert.rejects(pending, /side failed/)
+    else await (await pending).close()
+    assert.deepEqual(configs, [join('app', 'vite.config.js'), join('app', 'vite.side-app.config.js')])
+    assert.deepEqual(closed, configs)
+  })
+}
 
 test('waitFirstBuild resolves on BUNDLE_END and ignores later events', async () => {
   const watcher = new EventEmitter()

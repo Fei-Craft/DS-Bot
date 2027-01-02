@@ -69,7 +69,9 @@ function ensureFreshDist() {
     const builtAt = statSync(htmlPath).mtimeMs
     const inputs = [
       join(appDir, 'vite.config.js'),
+      join(appDir, 'vite.side-app.config.js'),
       join(appDir, 'ui/index.html'),
+      join(appDir, 'ui/side-app.html'),
       join(appDir, 'ui/src'),
       join(repoDir, 'ds-bot/src/client'),
       join(repoDir, 'ds-bot/src/deep-view'),
@@ -78,7 +80,13 @@ function ensureFreshDist() {
     stale = inputs.some(input => existsSync(input) && newestMtimeMs(input) > builtAt)
   }
   if (stale) {
-    execFileSync(process.execPath, [join(appDir, 'node_modules/vite/bin/vite.js'), 'build'], {
+    const vite = join(appDir, 'node_modules/vite/bin/vite.js')
+    execFileSync(process.execPath, [vite, 'build'], {
+      cwd: appDir,
+      stdio: 'pipe',
+    })
+    // The main build empties dist/, so the Side App window's page is built after it.
+    execFileSync(process.execPath, [vite, 'build', '--config', 'vite.side-app.config.js'], {
       cwd: appDir,
       stdio: 'pipe',
     })
@@ -107,6 +115,9 @@ test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into stati
   const cssText = readFileSync(join(distDir, 'assets', eagerCss[0]), 'utf8')
   assert.match(cssText, /\.bt-leftcol/, 'build-time extracted ds-bot sidebar CSS must live in static index.css')
   assert.match(cssText, /\.bt-bubble/, 'build-time extracted ds-bot conversation CSS must live in static index.css')
+  assert.match(cssText, /var\(--bt-r,1\)/, 'built index CSS must include scaleAppCss --bt-r rules')
+  assert.match(cssText, /var\(--bt-fs,1\)/, 'built index CSS must include scaleAppCss --bt-fs rules')
+  assert.match(cssText, /var\(--bt-content-fs,14px\)/, 'built index CSS must preserve --bt-content-fs')
 
   const allAssets = readdirSync(join(distDir, 'assets'))
   for (const prefix of ['settings-', 'right-panel-', 'browser-pane-', 'bot-browsers-', 'classic-adapter-', 'deep-view-', 'engine-settings-bridge-', 'mouse-navigation-', 'live-', 'model-menu-', 'secret-card-', 'session-recovery-card-', 'connectors-', 'goal-', 'member-status-', 'widget-cell-', 'computer-', 'learning-card-', 'questions-', 'approval-tail-', 'agent-badge-', 'image-lightbox-', 'queue-dock-', 'failed-send-bar-', 'side-app-card-', 'reload-recovery-', 'classic-session-ui-', 'feedback-', 'text-annotation-', 'turn-error-', 'btw-', 'speech-', 'tool-card-', 'deepseek-account-modal-', 'notification-watcher-', 'dsh-session-services-', 'ds-bot-on-demand-']) {
@@ -142,6 +153,7 @@ test('desktop first-load eager bundle excludes non-English locales, xterm, and o
     /^assets\/vendor-maplibre-/,
     /^assets\/workspace-terminal-/,
     /^assets\/settings-/,
+    /^assets\/overlays-lazy-/,
     /^assets\/usage-page-/,
     /^assets\/providers-page-/,
     /^assets\/plugins-page-/,
@@ -173,9 +185,34 @@ test('desktop first-load eager bundle excludes non-English locales, xterm, and o
 
   // Verify all split lazy chunks were emitted in assets/.
   const allAssets = readdirSync(join(distDir, 'assets'))
-  for (const prefix of ['zh-', 'ja-', 'ko-', 'es-', 'fr-', 'de-', 'vendor-xterm-', 'workspace-terminal-', 'settings-', 'usage-page-', 'providers-page-', 'plugins-page-', 'engine-settings-']) {
+  for (const prefix of ['zh-', 'ja-', 'ko-', 'es-', 'fr-', 'de-', 'vendor-xterm-', 'workspace-terminal-', 'settings-', 'overlays-lazy-', 'usage-page-', 'providers-page-', 'plugins-page-', 'engine-settings-']) {
     assert.ok(allAssets.some(name => name.startsWith(prefix) && name.endsWith('.js')), `expected lazy chunk starting with ${prefix}`)
   }
   const zhChunk = allAssets.find(name => name.startsWith('zh-') && !name.startsWith('zh-tw-') && name.endsWith('.js'))
   assert.match(readFileSync(join(distDir, 'assets', zhChunk), 'utf8'), /切换到自动审批？/, 'zh canary must exist in lazy zh chunk')
+})
+
+test('the Side App window page is built beside the main one, with its own chunks', () => {
+  ensureFreshDist()
+  const html = readFileSync(join(distDir, 'side-app.html'), 'utf8')
+  const refs = [...html.matchAll(/(?:src|href)="\.\/([^"]+)"/g)].map(match => match[1])
+  assert.ok(refs.length > 0, 'side-app.html should reference its own assets')
+  // Its chunks live in a directory of their own, so none of them is the main page's and
+  // the main page's own chunks are not reshaped by a second entry.
+  for (const ref of refs) {
+    assert.ok(existsSync(join(distDir, ref)), `side-app.html references a file that was not built: ${ref}`)
+    assert.ok(!ref.startsWith('assets/'), `the Side App page must not share the main page's chunks: ${ref}`)
+    // The engine serves hashed files under `assets/` and `assets-side-app/` as immutable
+    // (app/engine/index.js), which is why the directory keeps the `assets` prefix.
+    assert.match(ref, /^assets-/, `the Side App page's chunks must stay under an assets/ prefix: ${ref}`)
+  }
+  const sideAppCssRefs = refs.filter(ref => ref.endsWith('.css'))
+  assert.ok(sideAppCssRefs.length >= 1, 'side-app.html should reference its built CSS asset')
+  const sideAppCss = sideAppCssRefs.map(ref => readFileSync(join(distDir, ref), 'utf8')).join('\n')
+  assert.match(sideAppCss, /var\(--bt-r,1\)/, 'built side-app CSS must include scaleAppCss --bt-r rules')
+  assert.match(sideAppCss, /var\(--bt-fs,1\)/, 'built side-app CSS must include scaleAppCss --bt-fs rules')
+  assert.match(sideAppCss, /var\(--bt-content-fs,14px\)/, 'built side-app CSS must preserve --bt-content-fs')
+  // The page stays at the root: the panel calls the engine through document-relative
+  // `api/bot`, which a page one directory down would send to a path that is not there.
+  assert.equal(posix.normalize(posix.join('side-app.html', '../api/bot')), 'api/bot')
 })

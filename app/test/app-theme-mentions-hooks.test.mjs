@@ -6,11 +6,11 @@ import { appearanceCss, backgroundShown, effectiveBackground, setPinnedPicture }
 import { allThemes, effectsOf, layoutOf, themeCss, themesOf, widthOf, flatWidthOf } from '../../ds-bot/src/client/themes.js'
 import { readAppearance } from '../../ds-bot/src/shared/appearance.js'
 
-const APP_SOURCE = readFileSync(new URL('../ui/src/app.js', import.meta.url), 'utf8')
+const APP_SOURCE = readFileSync(new URL('../ui/src/window-appearance.js', import.meta.url), 'utf8')
 
 function extractFunction(source, name) {
   const start = source.indexOf(`function ${name}(`)
-  assert.notEqual(start, -1, `${name} not found in app/ui/src/app.js`)
+  assert.notEqual(start, -1, `${name} not found in app/ui/src/window-appearance.js`)
   const open = source.indexOf('{', start)
   assert.notEqual(open, -1, `${name} opening brace not found`)
   let depth = 0

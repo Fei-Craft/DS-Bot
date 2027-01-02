@@ -4,7 +4,8 @@ import { DEFAULT_MASK } from '../shared/characters.js'
 import { MENTION_ORIGIN } from './text.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, SPRING_POP, spring } from './motion.js'
 import { DSH_NARROW } from './frame-layout.js'
-export { installStyles, installLastStyles, installCompiledStyles } from './style-install.js'
+export { installStyles, installLastStyles } from './style-install.js'
+export { installCompiledStyles } from './compiled-style.js'
 
 // The pill opens for "Memory updated" and closes on SPRING_SHAPE; its icon pops on
 // SPRING_POP.
@@ -399,7 +400,15 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 /* A transition, not keyframes, and the same spring as the conversation's margin below: the two
    edges move as one, and closing mid-open turns around where the panel stands. */
 @starting-style{.bt-panel{transform:translateX(100%)}}
+/* The Side App's other placements: the workbench puts the panel between the left column
+   and the conversation, and a full screen takes the whole window. */
+.bt-panel[data-mode=workbench]{left:var(--bt-left-inset,0px);right:var(--bt-workbench-chat,440px);width:auto;transition:${spring(SPRING_SLIDE, 'left', 'transform')}}
+.bt-panel[data-mode=workbench][data-overlay]{left:0;right:0;width:100vw}
+.bt-panel[data-mode=fullscreen]{left:0;right:0;width:auto;border-left:0}
+.bt-panel-grip[data-edge=right]{left:auto;right:-5px}
+.bt-panel-grip[data-edge=right]:hover,.bt-panel[data-dragging] .bt-panel-grip[data-edge=right]{background:linear-gradient(to left,transparent 4px,var(--bt-line-2) 4px,var(--bt-line-2) 6px,transparent 6px)}
 .bt-panel[data-leaving]{transform:translateX(100%);pointer-events:none}
+.bt-panel[data-mode=workbench][data-leaving]{transform:translateX(100vw)}
 .bt-panel[data-instant]{transition:none}
 @media (prefers-reduced-motion:reduce){.bt-panel{transition:none}}
 /* The conversation's right margin glides with the Bot panel on a critically damped
