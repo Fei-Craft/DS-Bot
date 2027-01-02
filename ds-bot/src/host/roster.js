@@ -4,6 +4,8 @@ import { foregroundAddress, isMissingSessionError, openSessions, ownChatSessions
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { agentAvatar } from '../shared/agent-routes.js'
+import { parseWslRoute } from '../shared/wsl-route.js'
+import { looksLikeWslUncPath, parseWslUncPath } from './local-agents/wsl-paths.js'
 import { cleanAvatarImage } from './avatar.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { serviceOf } from './services.js'
@@ -673,9 +675,28 @@ export function install(rt) {
     const inherited = agentPreset === undefined
     const givenDuty = dutyFrom(duty)
     let presetId = inherited ? await newBotPreset() : cleanPreset(agentPreset) ?? undefined
-    async function cleanFolders() {
-      const dir = workDir === undefined || workDir === null ? undefined : await rt.cleanWorkDir(workDir)
-      const extras = extraDirs === undefined ? [] : await rt.cleanExtraDirs(extraDirs)
+    const wslFolderOptsFor = (ref) => {
+      const parsed = typeof ref === 'string' ? parseWslRoute(ref) : null
+      return parsed === null ? undefined : { route: parsed.provider, distribution: parsed.distribution }
+    }
+    const assertFoldersCompatibleWithModel = (targetModel, targetDir, targetExtras) => {
+      const targetDistro = typeof targetModel === 'string' ? parseWslRoute(targetModel)?.distribution : undefined
+      if (!targetDistro) return
+      for (const candidate of [targetDir, ...(targetExtras ?? [])]) {
+        if (typeof candidate !== 'string' || candidate === '') continue
+        if (looksLikeWslUncPath(candidate)) {
+          const unc = parseWslUncPath(candidate)
+          if (unc === null) throw new Error(`Invalid WSL folder path: ${candidate}`)
+          if (unc.distribution.toLowerCase() !== targetDistro.toLowerCase()) {
+            throw new Error(`Folder ${candidate} belongs to WSL distribution "${unc.distribution}", not "${targetDistro}"`)
+          }
+        }
+      }
+    }
+    const initialFolderOpts = wslFolderOptsFor(model) ?? wslFolderOptsFor(workerModel)
+    async function cleanFolders(opts = initialFolderOpts) {
+      const dir = workDir === undefined || workDir === null ? undefined : await rt.cleanWorkDir(workDir, opts)
+      const extras = extraDirs === undefined ? [] : await rt.cleanExtraDirs(extraDirs, opts)
       return { dir, extras }
     }
     const { dir, extras } = await cleanFolders()
@@ -699,6 +720,12 @@ export function install(rt) {
       const modelScope = { cwd: dir, prepareListingCheck: prepareFolderRecheck }
       // The model is fixed at creation, so a later change of the DSH default leaves it alone.
       const modelRef = model ? await rt.resolveModel(model, modelScope) : pickModel ? undefined : await rt.defaultBotModel()
+      assertFoldersCompatibleWithModel(modelRef, dir, extras)
+      const resolvedFolderOpts = wslFolderOptsFor(modelRef)
+      if (resolvedFolderOpts?.distribution && resolvedFolderOpts.distribution !== initialFolderOpts?.distribution) {
+        if (dir !== undefined) await rt.cleanWorkDir(dir, resolvedFolderOpts)
+        if (extras.length > 0) await rt.cleanExtraDirs(extras, resolvedFolderOpts)
+      }
       if (workMode === 'router' && rt.isLocalAgentRef?.(modelRef)) throw new Error('Choose a model for the Router and use the local agent as its Worker')
       // A create that names no work mode inherits the team default for model Bots;
       // local agents and Bots whose model has not been chosen yet start directly.
@@ -706,6 +733,12 @@ export function install(rt) {
         ? 'direct'
         : state.prefs?.defaultWorkMode === 'router' ? 'router' : 'direct')
       const executor = workerModel ? await rt.resolveModel(workerModel, modelScope) : undefined
+      assertFoldersCompatibleWithModel(executor, dir, extras)
+      const executorFolderOpts = wslFolderOptsFor(executor)
+      if (executorFolderOpts?.distribution && executorFolderOpts.distribution !== initialFolderOpts?.distribution && executorFolderOpts.distribution !== resolvedFolderOpts?.distribution) {
+        if (dir !== undefined) await rt.cleanWorkDir(dir, executorFolderOpts)
+        if (extras.length > 0) await rt.cleanExtraDirs(extras, executorFolderOpts)
+      }
       const cleanAvatarValue = cleanAvatar(avatar, { engine: model ? rt.localAgentBadge?.(modelRef) : undefined })
       // A thinking level needs a model to resolve against; with none it would be dropped
       // silently, so the create fails before a Session is made.
@@ -1074,9 +1107,17 @@ export function install(rt) {
     const browserGrants = patch.browserGrants === undefined ? undefined : cleanBrowserGrants(patch.browserGrants)
     // Checked first, so a folder, model or level that does not pass leaves the rest
     // unchanged too.
+    const wslFolderOptsFor = (ref) => {
+      const parsed = typeof ref === 'string' ? parseWslRoute(ref) : null
+      return parsed === null ? undefined : { route: parsed.provider, distribution: parsed.distribution }
+    }
+    const candidateModelForFolders = patch.model !== undefined
+      ? (patch.model === null || patch.model === '' ? undefined : patch.model)
+      : (bot.model ?? bot.appliedModel)
+    const initialFolderOpts = wslFolderOptsFor(candidateModelForFolders)
     const moving = patch.workDir !== undefined
-    const workDir = moving ? await rt.cleanWorkDir(patch.workDir ?? '') : undefined
-    const extraDirs = patch.extraDirs === undefined ? undefined : await rt.cleanExtraDirs(patch.extraDirs ?? [])
+    const workDir = moving ? await rt.cleanWorkDir(patch.workDir ?? '', initialFolderOpts) : undefined
+    const extraDirs = patch.extraDirs === undefined ? undefined : await rt.cleanExtraDirs(patch.extraDirs ?? [], initialFolderOpts)
     const flag = patch.private === undefined ? undefined : patch.private === true
     const checkPrivacy = defer => rt.checkPrivacyChange(bot, { flag, moving, workDir, extraDirs, defer })
     await checkPrivacy()
@@ -1104,6 +1145,38 @@ export function install(rt) {
       : patch.model === null || patch.model === '' ? null
       : await checkLookup(() => rt.resolveModel(patch.model, lookupScope))
     const workerModel = patch.workerModel ? await checkLookup(() => rt.resolveModel(patch.workerModel, lookupScope)) : undefined
+    const effectiveModelForFolders = modelRef === undefined ? (bot.model ?? bot.appliedModel) : (modelRef ?? bot.appliedModel)
+    const effectiveWorkerModelForFolders = patch.workerModel === undefined
+      ? bot.workerModel
+      : (patch.workerModel === null || patch.workerModel === '' ? undefined : workerModel)
+    const effectiveWorkDir = moving ? workDir : bot.workDir
+    const effectiveExtraDirs = extraDirs === undefined ? (bot.extraDirs ?? []) : extraDirs
+    const checkedDistros = new Set()
+    for (const ref of [effectiveModelForFolders, effectiveWorkerModelForFolders]) {
+      const effectiveDistro = typeof ref === 'string' ? parseWslRoute(ref)?.distribution : undefined
+      if (effectiveDistro === undefined) continue
+      const distroKey = effectiveDistro.toLowerCase()
+      if (checkedDistros.has(distroKey)) continue
+      checkedDistros.add(distroKey)
+      for (const candidate of [effectiveWorkDir, ...effectiveExtraDirs]) {
+        if (typeof candidate !== 'string' || candidate === '') continue
+        if (looksLikeWslUncPath(candidate)) {
+          const unc = parseWslUncPath(candidate)
+          if (unc === null) throw new Error(`Invalid WSL folder path: ${candidate}`)
+          if (unc.distribution.toLowerCase() !== distroKey) {
+            throw new Error(`Folder ${candidate} belongs to WSL distribution "${unc.distribution}", not "${effectiveDistro}"`)
+          }
+        }
+      }
+      if (effectiveDistro !== initialFolderOpts?.distribution) {
+        if (typeof effectiveWorkDir === 'string' && effectiveWorkDir !== '') {
+          await rt.cleanWorkDir(effectiveWorkDir, { route: ref, distribution: effectiveDistro })
+        }
+        if (effectiveExtraDirs.length > 0) {
+          await rt.cleanExtraDirs(effectiveExtraDirs, { route: ref, distribution: effectiveDistro })
+        }
+      }
+    }
     const checkRouterModel = () => {
       const nextModel = modelRef === undefined ? bot.model ?? bot.appliedModel : modelRef ?? bot.appliedModel
       if ((patch.workMode ?? bot.workMode) === 'router' && rt.isLocalAgentRef?.(nextModel)) {

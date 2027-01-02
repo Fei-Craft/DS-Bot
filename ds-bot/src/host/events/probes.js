@@ -25,7 +25,8 @@ import {
   stat as statAsync,
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import { within } from '../folders.js'
+import { within, withinProtected } from '../folders.js'
+import { looksLikeWslUncPath, parseWslUncPath } from '../local-agents/wsl-paths.js'
 import { getsThrough } from './only.js'
 import { foldHostPath, pathsOverlap, realOrResolve, redactUrlForBot, sameHostPath, writeJsonAtomic } from './router.js'
 import { assertSafeProbeUrl, fetchSafeProbe, readBoundedText } from './ssrf.js'
@@ -577,8 +578,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const team = teamWorkspaceReal()
     for (const root of dataRoots()) {
       const data = realOrResolve(root)
-      if (within(data, candidate)) return true
-      if (within(candidate, data) && !(team !== undefined && within(candidate, team) && !sameHostPath(team, data) && within(team, data))) {
+      if (withinProtected(data, candidate)) return true
+      if (withinProtected(candidate, data) && !(team !== undefined && within(candidate, team) && !sameHostPath(team, data) && within(team, data))) {
         return true
       }
     }
@@ -603,14 +604,45 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     }
     const trimmed = rawPath.trim()
     let absPath
-    if (isAbsolute(trimmed)) {
+    if (looksLikeWslUncPath(trimmed)) {
+      if (process.platform !== 'win32') {
+        throw invalid(`WSL folder watch paths are only supported on Windows: ${trimmed}`)
+      }
+      if (parseWslUncPath(trimmed) === null) {
+        throw invalid(`Invalid WSL folder watch path: ${trimmed}`)
+      }
+      if (typeof rt.normalizeWslDirInput !== 'function') {
+        throw invalid(`WSL folder watch normalization is unavailable: ${trimmed}`)
+      }
+      try {
+        absPath = await rt.normalizeWslDirInput(trimmed)
+      } catch (error) {
+        throw invalid(error?.message || `Folder watch path cannot be resolved: ${trimmed}`)
+      }
+    } else if (isAbsolute(trimmed)) {
       absPath = resolve(trimmed)
     } else {
       const base = (!isUser && callerBotId)
         ? (rt.workDirOf?.({ botId: callerBotId }) ?? teamWorkspaceReal())
         : teamWorkspaceReal()
       if (!base) throw invalid('Folder watch requires an absolute directory path')
-      absPath = resolve(base, trimmed)
+      if (looksLikeWslUncPath(base)) {
+        if (process.platform !== 'win32') {
+          throw invalid(`WSL folder watch paths are only supported on Windows: ${trimmed}`)
+        }
+        const parsedBase = parseWslUncPath(base)
+        if (parsedBase === null || typeof rt.normalizeWslDirInput !== 'function') {
+          throw invalid(`Invalid WSL folder watch base path: ${base}`)
+        }
+        const joinedGuest = `${parsedBase.guestPath.replace(/\/+$/u, '')}/${trimmed.replace(/\\/g, '/')}`
+        try {
+          absPath = await rt.normalizeWslDirInput(joinedGuest, { distribution: parsedBase.distribution })
+        } catch (error) {
+          throw invalid(error?.message || `Folder watch path cannot be resolved: ${trimmed}`)
+        }
+      } else {
+        absPath = resolve(base, trimmed)
+      }
     }
 
     // Pre-stat security checks prevent existence-oracle probing of guarded data

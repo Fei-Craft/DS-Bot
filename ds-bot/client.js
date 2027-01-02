@@ -666,6 +666,7 @@ var init_zh = __esm({
       "This DSH cannot register local agent routes.": "这个 DSH 不能注册本地 Agent 路由。",
       Refresh: "刷新",
       "No agent CLIs found": "没有找到 Agent CLI",
+      "Install an agent CLI inside your running Linux environment, then refresh.": "在运行中的 Linux 环境里安装一个 Agent CLI，然后刷新即可。",
       "ACP-compatible agents, added by command.": "按命令添加的 ACP 兼容 Agent。",
       "Add agent": "添加 Agent",
       Profiles: "账号配置",
@@ -2534,6 +2535,9 @@ var init_zh = __esm({
       "Enter a path…": "输入路径…",
       "Folder path": "文件夹路径",
       "Full path of a folder": "文件夹的完整路径",
+      "e.g. {win} or {wsl}": "例如 {win} 或 {wsl}",
+      "One folder per line (e.g. {win} or {wsl})": "每行一个路径（例如 {win} 或 {wsl}）",
+      "Supports Windows folders, {wsl}, or /home/… and ~/… paths.": "支持 Windows 路径、{wsl}，或 /home/…、~/… 路径（自动映射）。",
       "Use this folder": "使用这个文件夹",
       "Up one level": "上一级",
       "No folders inside.": "里面没有文件夹。",
@@ -5564,6 +5568,7 @@ var init_ja = __esm({
       "This DSH cannot register local agent routes.": "この DSH ではローカルエージェントのルートを登録できません。",
       "Refresh": "更新",
       "No agent CLIs found": "エージェント CLI が見つかりません",
+      "Install an agent CLI inside your running Linux environment, then refresh.": "起動中の Linux 環境にエージェント CLI をインストールしてから更新してください。",
       "ACP-compatible agents, added by command.": "コマンドで追加された ACP 互換エージェント。",
       "Add agent": "エージェントを追加",
       "Profiles": "プロファイル",
@@ -7176,6 +7181,9 @@ var init_ja = __esm({
       "Enter a path…": "パスを入力…",
       "Folder path": "フォルダのパス",
       "Full path of a folder": "フォルダのフルパス",
+      "e.g. {win} or {wsl}": "例: {win} または {wsl}",
+      "One folder per line (e.g. {win} or {wsl})": "1 行に 1 つのパス（例: {win} または {wsl}）",
+      "Supports Windows folders, {wsl}, or /home/… and ~/… paths.": "Windows フォルダ、{wsl}、および /home/…・~/… パスに対応しています。",
       "Use this folder": "このフォルダを使用",
       "Up one level": "1 つ上の階層へ",
       "No folders inside.": "中にフォルダはありません。",
@@ -10729,6 +10737,7 @@ var init_ko = __esm({
       "This DSH cannot register local agent routes.": "이 DSH에서는 로컬 Agent 경로를 등록할 수 없습니다.",
       Refresh: "새로고침",
       "No agent CLIs found": "Agent CLI를 찾을 수 없음",
+      "Install an agent CLI inside your running Linux environment, then refresh.": "실행 중인 Linux 환경에 Agent CLI를 설치한 뒤 새로고침하세요.",
       "ACP-compatible agents, added by command.": "명령어로 추가한 ACP 호환 Agent입니다.",
       "Add agent": "Agent 추가",
       Profiles: "프로필",
@@ -12378,6 +12387,9 @@ var init_ko = __esm({
       "Enter a path…": "경로 직접 입력…",
       "Folder path": "폴더 경로",
       "Full path of a folder": "폴더의 전체 경로",
+      "e.g. {win} or {wsl}": "예: {win} 또는 {wsl}",
+      "One folder per line (e.g. {win} or {wsl})": "한 줄에 폴더 하나씩 입력 (예: {win} 또는 {wsl})",
+      "Supports Windows folders, {wsl}, or /home/… and ~/… paths.": "Windows 폴더, {wsl}, /home/… 및 ~/… 경로를 지원합니다.",
       "Use this folder": "이 폴더 사용",
       "Up one level": "상위 폴더로",
       "No folders inside.": "하위 폴더가 없습니다.",
@@ -15934,6 +15946,7 @@ var init_es = __esm({
       "This DSH cannot register local agent routes.": "Este DSH no puede registrar rutas de agentes locales.",
       Refresh: "Actualizar",
       "No agent CLIs found": "No se encontraron CLIs de agentes",
+      "Install an agent CLI inside your running Linux environment, then refresh.": "Instala una CLI de agente en tu entorno Linux en ejecución y luego actualiza.",
       "ACP-compatible agents, added by command.": "Agentes compatibles con ACP, añadidos por comando.",
       "Add agent": "Añadir agente",
       Profiles: "Perfiles",
@@ -17583,6 +17596,9 @@ var init_es = __esm({
       "Enter a path…": "Introducir una ruta…",
       "Folder path": "Ruta de la carpeta",
       "Full path of a folder": "Ruta completa de una carpeta",
+      "e.g. {win} or {wsl}": "p. ej. {win} o {wsl}",
+      "One folder per line (e.g. {win} or {wsl})": "Una carpeta por línea (p. ej. {win} o {wsl})",
+      "Supports Windows folders, {wsl}, or /home/… and ~/… paths.": "Admite carpetas de Windows, {wsl}, o rutas /home/… y ~/….",
       "Use this folder": "Usar esta carpeta",
       "Up one level": "Subir un nivel",
       "No folders inside.": "No hay carpetas dentro.",
@@ -21134,6 +21150,7 @@ var init_fr = __esm({
       "This DSH cannot register local agent routes.": "Ce DSH ne peut pas enregistrer de routes d’agent local.",
       "Refresh": "Actualiser",
       "No agent CLIs found": "Aucun CLI d’agent trouvé",
+      "Install an agent CLI inside your running Linux environment, then refresh.": "Installez un CLI d’agent dans votre environnement Linux actif, puis actualisez.",
       "ACP-compatible agents, added by command.": "Agents compatibles ACP, ajoutés par commande.",
       "Add agent": "Ajouter un agent",
       "Profiles": "Profils",
@@ -22746,6 +22763,9 @@ var init_fr = __esm({
       "Enter a path…": "Saisir un chemin…",
       "Folder path": "Chemin du dossier",
       "Full path of a folder": "Chemin complet d’un dossier",
+      "e.g. {win} or {wsl}": "ex. {win} ou {wsl}",
+      "One folder per line (e.g. {win} or {wsl})": "Un dossier par ligne (ex. {win} ou {wsl})",
+      "Supports Windows folders, {wsl}, or /home/… and ~/… paths.": "Prend en charge les dossiers Windows, {wsl}, ainsi que les chemins /home/… et ~/….",
       "Use this folder": "Utiliser ce dossier",
       "Up one level": "Dossier parent",
       "No folders inside.": "Aucun sous-dossier.",
@@ -26299,6 +26319,7 @@ var init_de = __esm({
       "This DSH cannot register local agent routes.": "Dieses DSH kann keine Routen für lokale Agenten registrieren.",
       Refresh: "Aktualisieren",
       "No agent CLIs found": "Keine Agent-CLIs gefunden",
+      "Install an agent CLI inside your running Linux environment, then refresh.": "Installiere eine Agent-CLI in deiner laufenden Linux-Umgebung und aktualisiere dann.",
       "ACP-compatible agents, added by command.": "ACP-kompatible Agenten, per Befehl hinzugefügt.",
       "Add agent": "Agent hinzufügen",
       Profiles: "Profile",
@@ -27948,6 +27969,9 @@ var init_de = __esm({
       "Enter a path…": "Pfad eingeben…",
       "Folder path": "Ordnerpfad",
       "Full path of a folder": "Vollständiger Pfad eines Ordners",
+      "e.g. {win} or {wsl}": "z. B. {win} oder {wsl}",
+      "One folder per line (e.g. {win} or {wsl})": "Ein Ordner pro Zeile (z. B. {win} oder {wsl})",
+      "Supports Windows folders, {wsl}, or /home/… and ~/… paths.": "Unterstützt Windows-Ordner, {wsl} sowie /home/…- und ~/…-Pfade.",
       "Use this folder": "Diesen Ordner verwenden",
       "Up one level": "Eine Ebene nach oben",
       "No folders inside.": "Keine Unterordner vorhanden.",
@@ -56093,6 +56117,93 @@ var AGENT_LOGOS = {
   }
 };
 
+// src/shared/wsl-route.js
+var WSL_ROUTE_PREFIX = "local-wsl-";
+var MAX_DISTRO_NAME_LEN = 128;
+var MAX_DISTRO_UTF8_BYTES = 512;
+var MAX_ENGINE_ID_LEN = 64;
+var HEX_RE = /^[0-9a-f]+$/;
+var ENGINE_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+function hasDisallowedDistroChar(name) {
+  for (let i = 0; i < name.length; i += 1) {
+    const c = name.charCodeAt(i);
+    if (c < 32 || c === 127 || c === 47 || c === 92) return true;
+  }
+  return false;
+}
+function utf8ToLowerHex(text) {
+  let encoded;
+  try {
+    encoded = encodeURIComponent(text);
+  } catch {
+    return null;
+  }
+  let hex = "";
+  for (let i = 0; i < encoded.length; i += 1) {
+    if (encoded[i] === "%") {
+      hex += encoded.slice(i + 1, i + 3).toLowerCase();
+      i += 2;
+    } else {
+      hex += encoded.charCodeAt(i).toString(16).padStart(2, "0");
+    }
+  }
+  return hex;
+}
+function lowerHexToUtf8(hex) {
+  if (hex.length === 0 || hex.length % 2 !== 0 || hex.length > MAX_DISTRO_UTF8_BYTES * 2 || !HEX_RE.test(hex)) return null;
+  try {
+    return decodeURIComponent(hex.replace(/../g, "%$&"));
+  } catch {
+    return null;
+  }
+}
+function isValidWslDistroName(name) {
+  if (typeof name !== "string") return false;
+  if (name.length === 0 || name.length > MAX_DISTRO_NAME_LEN) return false;
+  if (name.trim() !== name || name.startsWith("-") || name === "." || name === "..") return false;
+  if (hasDisallowedDistroChar(name)) return false;
+  const hex = utf8ToLowerHex(name);
+  return hex !== null && hex.length > 0 && hex.length <= MAX_DISTRO_UTF8_BYTES * 2;
+}
+function isValidWslEngineId(engineId) {
+  if (typeof engineId !== "string") return false;
+  if (engineId.length === 0 || engineId.length > MAX_ENGINE_ID_LEN) return false;
+  if (!ENGINE_ID_RE.test(engineId)) return false;
+  return !engineId.startsWith("acp-") && !engineId.startsWith("wsl-");
+}
+function encodeWslRoute(distribution, engineId) {
+  if (!isValidWslDistroName(distribution) || !isValidWslEngineId(engineId)) return null;
+  const hex = utf8ToLowerHex(distribution);
+  return hex === null ? null : `${WSL_ROUTE_PREFIX}${hex}-${engineId}`;
+}
+function parseWslRoute(route) {
+  if (typeof route !== "string" || route.length === 0) return null;
+  const slash = route.indexOf("/");
+  const provider = slash === -1 ? route : route.slice(0, slash);
+  if (!provider.startsWith(WSL_ROUTE_PREFIX)) return null;
+  const rest = provider.slice(WSL_ROUTE_PREFIX.length);
+  const dash = rest.indexOf("-");
+  if (dash <= 0) return null;
+  const hex = rest.slice(0, dash);
+  const engineId = rest.slice(dash + 1);
+  if (!isValidWslEngineId(engineId)) return null;
+  const distribution = lowerHexToUtf8(hex);
+  if (distribution === null || utf8ToLowerHex(distribution) !== hex || !isValidWslDistroName(distribution)) return null;
+  return {
+    distribution,
+    engineId,
+    engineRoute: `local-${engineId}`,
+    provider
+  };
+}
+function isWslRoute(route) {
+  return parseWslRoute(route) !== null;
+}
+function formatWslEngineName(baseName2, distribution) {
+  const base = String(baseName2 ?? "");
+  return distribution ? `${base} · WSL · ${distribution}` : base;
+}
+
 // src/shared/agent-routes.js
 var PREFIX = "local-";
 var CUSTOM_PREFIX = `${PREFIX}acp-`;
@@ -56109,7 +56220,9 @@ function splitProfileRoute(route) {
   return { baseRoute, profileId };
 }
 var cliOf = (route) => {
-  if (typeof route !== "string" || !route.startsWith(PREFIX)) return void 0;
+  if (typeof route !== "string" || !route.startsWith(PREFIX) || route.includes("/")) return void 0;
+  const wsl = parseWslRoute(route);
+  if (wsl) return wsl.engineId;
   const split2 = splitProfileRoute(route);
   const base = split2 ? split2.baseRoute : route;
   return base.slice(PREFIX.length);
@@ -56153,6 +56266,14 @@ var badgeOf = (engine) => {
 };
 var isLocalRoute = (ref) => badgeOf(String(ref ?? "").split("/")[0]) !== void 0;
 var routeOf = (ref) => String(ref ?? "").split("/")[0];
+var wslDistributionOf = (ref) => {
+  if (!isLocalRoute(ref)) return void 0;
+  return parseWslRoute(ref)?.distribution;
+};
+var fallbackRouteName = (route) => {
+  const parsed = parseWslRoute(route);
+  return parsed ? formatWslEngineName(parsed.engineId, parsed.distribution) : String(route ?? "");
+};
 var engineOfRef = (ref) => isLocalRoute(ref) ? routeOf(ref) : void 0;
 function botEngineOf(bot) {
   if (typeof bot?.engine === "string" && bot.engine !== "" && bot.engine !== "dsh") return bot.engine;
@@ -76888,7 +77009,7 @@ function useLocalAgents(wanted) {
     ...profiles,
     ...view.custom.filter((agent) => agent.available !== false).map((agent) => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null }))
   ];
-  return { agents, known: view !== null, scanning, refresh: () => load("local-agent-refresh") };
+  return { agents, known: view !== null, scanning, wsl: view?.wsl ?? null, refresh: () => load("local-agent-refresh") };
 }
 var shortVersion = (version2) => {
   if (!version2) return "";
@@ -76989,10 +77110,23 @@ function mergeLocalAgents(agents, rosterModels, currentEngine) {
   for (const model of rosterModels ?? []) {
     const route = routeOf(model?.ref);
     if (!isLocalRoute(model?.ref) || seen.has(route) || fallbackRoutes.has(route)) continue;
-    fallbackRoutes.set(route, { route, name: model.providerName ?? route, signedIn: null });
+    if (isWslRoute(route) && route !== currentEngine) continue;
+    const parsed = parseWslRoute(route);
+    fallbackRoutes.set(route, {
+      route,
+      name: model.providerName ?? fallbackRouteName(route),
+      ...parsed ? { distribution: parsed.distribution } : {},
+      signedIn: null
+    });
   }
   if (currentEngine && isLocalRoute(currentEngine) && !seen.has(currentEngine) && !fallbackRoutes.has(currentEngine)) {
-    fallbackRoutes.set(currentEngine, { route: currentEngine, name: currentEngine, signedIn: null });
+    const parsed = parseWslRoute(currentEngine);
+    fallbackRoutes.set(currentEngine, {
+      route: currentEngine,
+      name: fallbackRouteName(currentEngine),
+      ...parsed ? { distribution: parsed.distribution } : {},
+      signedIn: null
+    });
   }
   for (const entry of fallbackRoutes.values()) out.push(entry);
   return out;
@@ -77006,7 +77140,7 @@ function filterLocalAgents(agents, rosterModels, query) {
       result.push({ agent, models: models2 });
       continue;
     }
-    const agentHay = `${agent.name ?? ""} ${agent.route ?? ""}`.toLowerCase();
+    const agentHay = `${agent.name ?? ""} ${agent.route ?? ""} ${agent.distribution ?? ""}`.toLowerCase();
     if (tokens.every((token) => agentHay.includes(token))) {
       result.push({ agent, models: models2 });
       continue;
@@ -77159,7 +77293,7 @@ function describeTarget(target, roster, agent) {
   const served = (roster?.models ?? []).find((model) => model.ref === target);
   const [provider, ...rest] = String(target).split("/");
   const name = served ? localModelLabel(served) : rest.join("/") === "default" && isLocalRoute(target) ? t("CLI default") : rest.join("/");
-  const providerLabel3 = agent?.name ?? served?.providerName ?? provider;
+  const providerLabel3 = agent?.name ?? served?.providerName ?? fallbackRouteName(provider);
   return { name, provider: providerLabel3 };
 }
 function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, compact: compact2 = false, onConfirm, onCancel }) {
@@ -77289,7 +77423,9 @@ function modelOf(bot, roster) {
   if (!ref) return void 0;
   const served = servedOf(roster, ref);
   const [provider, ...rest] = ref.split("/");
-  return { ref, name: served === void 0 ? rest.join("/") : nameOf(served), provider: served?.providerName ?? provider, served: served !== void 0 };
+  const rawName = rest.join("/");
+  const name = served === void 0 ? rawName === "default" && isLocalRoute(ref) ? t("CLI default") : rawName : nameOf(served);
+  return { ref, name, provider: served?.providerName ?? fallbackRouteName(provider), served: served !== void 0 };
 }
 var effortCache = /* @__PURE__ */ new Map();
 function useEfforts(served, ref, actions, version2 = 0) {
@@ -78624,6 +78760,7 @@ var mergeFolderEntries = (base, additions, skipPath = "") => {
 function FolderMenu({
   value,
   extraDirs = [],
+  distribution,
   maxExtra = MAX_EXTRA_DIRS,
   group = false,
   team = false,
@@ -79028,6 +79165,9 @@ function FolderMenu({
     } }, (0, import_react55.createElement)(PencilIcon), (0, import_react55.createElement)("span", { className: "bt-menu-label" }, multi ? t("Enter paths…") : t("Enter a path…"))),
     atLimit ? (0, import_react55.createElement)("div", { className: "bt-folder-limit" }, t("Up to {count} extra folders.", { count: maxExtra })) : null
   );
+  const wslDistro = !team && !group && typeof distribution === "string" && distribution.trim() !== "" ? distribution.trim() : "";
+  const wslExample = wslDistro ? `\\\\wsl.localhost\\${wslDistro}\\home\\user` : "";
+  const wslPrefixExample = wslDistro ? `\\\\wsl.localhost\\${wslDistro}\\…` : "";
   const typeView = (0, import_react55.createElement)(
     "div",
     { key: "type", className: "bt-folder-view" },
@@ -79042,7 +79182,7 @@ function FolderMenu({
       value: typedDraft,
       spellCheck: false,
       "aria-label": t("Folder paths"),
-      placeholder: t("One folder path per line"),
+      placeholder: wslDistro ? t("One folder per line (e.g. {win} or {wsl})", { win: "H:\\Code\\app", wsl: wslExample }) : t("One folder path per line"),
       onChange: (event) => {
         setProblem("");
         setTypedDraft(event.target.value);
@@ -79059,12 +79199,13 @@ function FolderMenu({
       value: typedDraft,
       spellCheck: false,
       "aria-label": t("Folder path"),
-      placeholder: t("Full path of a folder"),
+      placeholder: wslDistro ? t("e.g. {win} or {wsl}", { win: "H:\\Code\\app", wsl: wslExample }) : t("Full path of a folder"),
       onChange: (event) => setTypedDraft(event.target.value),
       onKeyDown: (event) => {
         if (event.key === "Enter" && !event.nativeEvent.isComposing) typed();
       }
     }),
+    wslDistro ? (0, import_react55.createElement)("div", { className: "bt-folder-limit" }, t("Supports Windows folders, {wsl}, or /home/… and ~/… paths.", { wsl: wslPrefixExample })) : null,
     (0, import_react55.createElement)("button", {
       type: "button",
       className: "bt-folder-use",
@@ -79268,6 +79409,7 @@ function FolderMenu({
 function WorkingFolders({
   workDir,
   extraDirs = [],
+  distribution,
   group = false,
   multiple = true,
   compact: compact2 = false,
@@ -79343,6 +79485,7 @@ function WorkingFolders({
   const menuProps = multiple ? {
     value: shown.workDir || void 0,
     extraDirs: shown.extraDirs,
+    ...distribution ? { distribution } : {},
     group,
     multiple: true,
     wide,
@@ -79353,6 +79496,7 @@ function WorkingFolders({
     onCommit: commit
   } : {
     value: shown.workDir || void 0,
+    ...distribution ? { distribution } : {},
     group,
     multiple: false,
     wide,
@@ -82696,7 +82840,7 @@ function RunModeCard({ bot, roster, actions, run: run2, Card: CardBox = SettingC
   const [confirming, setConfirming] = (0, import_react65.useState)(false);
   const confirmGenRef = (0, import_react65.useRef)(0);
   const currentEngine = botEngineOf(bot);
-  const engineName = currentEngine === void 0 ? t("Model API") : (roster?.models ?? []).find((model) => model.provider === currentEngine)?.providerName ?? currentEngine;
+  const engineName = currentEngine === void 0 ? t("Model API") : (roster?.models ?? []).find((model) => model.provider === currentEngine)?.providerName ?? fallbackRouteName(currentEngine);
   (0, import_react65.useEffect)(() => {
     confirmGenRef.current += 1;
     setStaged(null);
@@ -82953,6 +83097,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     else setConfirming(true);
   };
   const modelNote = modelHint(bot, roster);
+  const botDistribution = wslDistributionOf(botEngineOf(bot));
   (0, import_react65.useEffect)(() => {
     void actions.refreshModels?.();
   }, [bot.id]);
@@ -83028,6 +83173,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       (0, import_react65.createElement)(WorkingFolders, {
         workDir: bot.workDir,
         extraDirs: bot.extraDirs,
+        distribution: botDistribution,
         multiple: bot.private !== true,
         actions,
         run: run2,
@@ -101740,6 +101886,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const local = mode === "local";
   const chosen = local ? agentModel : model;
   const chosenEffort = local ? agentEffort : effort;
+  const chosenDistribution = local ? wslDistributionOf(chosen) : void 0;
   useEscape(onBack);
   useCloseLayer(onBack);
   const fallbackName = freshBotName(roster, t("New Bot"));
@@ -101885,6 +102032,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         (0, import_react94.createElement)(FolderMenu, {
           value: workDir || void 0,
           extraDirs,
+          distribution: chosenDistribution,
           multiple: true,
           wide: true,
           portalRef,
@@ -104862,32 +105010,35 @@ function accountGroups(view, accountsView) {
   };
   for (const agent of view?.detected ?? []) {
     seen.add(agent.route);
-    const extra = rich.get(agent.route);
+    const wsl = isWslRoute(agent.route) || Boolean(agent.distribution);
+    const extra = wsl ? void 0 : rich.get(agent.route);
+    const distribution = agent.distribution ?? parseWslRoute(agent.route)?.distribution ?? null;
     const allowsNamed = extra?.capabilities?.namedAccounts;
     groups.push({
       agent,
       installed: true,
-      canAdd: typeof allowsNamed === "boolean" ? allowsNamed : agent.supportsProfiles === true,
+      canAdd: wsl ? false : typeof allowsNamed === "boolean" ? allowsNamed : agent.supportsProfiles === true,
       accounts: [
         {
           route: agent.route,
           isGlobal: true,
+          distribution,
           title: agent.name,
           name: agent.name,
           version: agent.version,
           path: agent.path,
-          configDir: extra?.configDir ?? null,
-          label: extra?.accountLabel ?? null,
-          plan: extra?.plan ?? null,
+          configDir: wsl ? null : extra?.configDir ?? null,
+          label: wsl ? null : extra?.accountLabel ?? null,
+          plan: wsl ? null : extra?.plan ?? null,
           signIn: agent.signIn,
           signInCheckable: agent.signInCheckable,
-          signedIn: signedInOf(extra?.loginState ?? agent.signedIn),
+          signedIn: signedInOf(wsl ? agent.signedIn : extra?.loginState ?? agent.signedIn),
           available: true,
-          canLogin: hasLogin(extra),
-          canLogout: extra?.capabilities?.logout === true,
+          canLogin: wsl ? false : hasLogin(extra),
+          canLogout: wsl ? false : extra?.capabilities?.logout === true,
           refs: extra?.refs ?? null
         },
-        ...profiles.filter((profile) => profile.baseRoute === agent.route).map((profile) => named(profile, agent.name))
+        ...wsl ? [] : profiles.filter((profile) => profile.baseRoute === agent.route).map((profile) => named(profile, agent.name))
       ]
     });
   }
@@ -105281,7 +105432,7 @@ function AccountRow({ account, readOnly = false, nested = false, quota = null, o
   const named = account.profile !== void 0;
   const present = account.available !== false;
   const signedIn = account.signedIn === true;
-  const guided = present && account.canLogin === true;
+  const guided = present && account.canLogin === true && !isWslRoute(account.route) && !account.distribution;
   (0, import_react99.useEffect)(() => {
     if (!signInNow) return;
     onSignInNow?.();
@@ -105424,6 +105575,7 @@ function AgentSignInRow({ agent, account = null, ...rest }) {
   const resolved = account ?? {
     route: agent.route,
     isGlobal: true,
+    distribution: agent.distribution ?? null,
     title: agent.name,
     name: agent.name,
     version: agent.version,
@@ -105492,6 +105644,7 @@ function quotaEligibleRoutesOf(viewData) {
   for (const agent of viewData.detected ?? []) {
     if (!agent?.route) continue;
     detectedByRoute.set(agent.route, agent);
+    if (isWslRoute(agent.route) || agent.distribution) continue;
     if (agent.supportsQuota === true && agent.signedIn !== false) routes.push(agent.route);
   }
   for (const profile of viewData.profiles ?? []) {
@@ -105595,6 +105748,7 @@ function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, on
     const initial = {};
     for (const group of groups) {
       for (const account of group.accounts) {
+        if (isWslRoute(account.route) || account.distribution || group.agent.distribution) continue;
         const profile = account.profile;
         const supportsQuota = account.isGlobal ? group.agent.supportsQuota === true : account.available !== false && profile?.supportsQuota === true;
         if (!supportsQuota || account.signedIn === false) continue;
@@ -105702,7 +105856,8 @@ function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, on
         submit: (payload) => call("local-agent-profile-update", payload).then(() => reloadAfterAccountChange(account.route))
       });
     }
-    const supportsQuota = (account.isGlobal ? group.agent.supportsQuota === true : account.available !== false && profile?.supportsQuota === true) && account.signedIn !== false;
+    const wsl = isWslRoute(account.route) || Boolean(account.distribution ?? group.agent.distribution);
+    const supportsQuota = !wsl && (account.isGlobal ? group.agent.supportsQuota === true : account.available !== false && profile?.supportsQuota === true) && account.signedIn !== false;
     const quota = supportsQuota ? quotas[account.route] ?? null : null;
     const loading = supportsQuota && loadingByRoute[account.route] === true;
     const row = (0, import_react100.createElement)(AccountRow, {
@@ -105713,10 +105868,10 @@ function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, on
       quota: supportsQuota && account.signedIn === true ? (0, import_react100.createElement)(QuotaGlance, { result: quota, loading }) : null,
       signInNow: signInRoute === account.route,
       onSignInNow: () => setSignInRoute(null),
-      onAdd: account.isGlobal && group.canAdd ? () => edit(`add:${group.agent.route}`) : void 0,
+      onAdd: !wsl && account.isGlobal && group.canAdd ? () => edit(`add:${group.agent.route}`) : void 0,
       onEdit: () => edit(key),
       onRemove: () => askRemove(account),
-      onLogout: () => askLogout(account),
+      onLogout: !wsl ? () => askLogout(account) : void 0,
       onChanged: () => {
         void reloadAfterAccountChange(account.route);
       },
@@ -105759,7 +105914,16 @@ function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, on
           accountsLoadRef.current = loadAccounts();
         } }, t("Try again"))
       ) : null,
-      groups.length === 0 && view.custom.length === 0 ? (0, import_react100.createElement)("div", { className: "bt-set-row" }, (0, import_react100.createElement)("span", { className: "bt-set-hint" }, t("No agent CLIs found"))) : null,
+      groups.length === 0 && view.custom.length === 0 ? (0, import_react100.createElement)(
+        "div",
+        { className: "bt-set-row" },
+        view.wsl?.running > 0 ? (0, import_react100.createElement)(
+          "div",
+          { className: "bt-set-copy" },
+          (0, import_react100.createElement)("span", { className: "bt-set-hint" }, t("No agent CLIs found")),
+          (0, import_react100.createElement)("span", { className: "bt-set-hint" }, t("Install an agent CLI inside your running Linux environment, then refresh."))
+        ) : (0, import_react100.createElement)("span", { className: "bt-set-hint" }, t("No agent CLIs found"))
+      ) : null,
       groups.map((group) => (0, import_react100.createElement)(
         "div",
         { key: group.agent.route, className: "bt-la-group" },
@@ -142910,6 +143074,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           (0, import_react161.createElement)(WorkingFolders, {
             workDir: bot.workDir,
             extraDirs: bot.extraDirs ?? [],
+            distribution: wslDistributionOf(botEngineOf(bot)),
             multiple: bot.private !== true,
             compact: true,
             wide: true,

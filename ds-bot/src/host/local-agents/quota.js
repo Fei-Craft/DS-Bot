@@ -152,6 +152,7 @@ function resolveEffectiveEnvValue(specEnv, env, key, platform) {
  */
 export function needsCodexVersionForProjectConfig(spec, { env = process.env, home = homedir(), platform = process.platform, cwd } = {}) {
   try {
+    if (spec?.wsl !== undefined) return false
     if (spec?.kind !== 'codex' || typeof cwd !== 'string' || cwd.trim() === '') return false
     const specEnv = isRecord(spec.env) ? spec.env : {}
     const isolated = spec.profile === true
@@ -172,6 +173,7 @@ export function needsCodexVersionForProjectConfig(spec, { env = process.env, hom
  */
 export function isCodexCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform, cwd, version } = {}) {
   try {
+    if (spec?.wsl !== undefined) return false
     if (spec?.kind !== 'codex') return false
     const specEnv = isRecord(spec.env) ? spec.env : {}
     const isolated = spec.profile === true
@@ -282,6 +284,7 @@ function applyClaudeSettings(target, settings) {
  */
 export function isClaudeCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform, cwd } = {}) {
   try {
+    if (spec?.wsl !== undefined) return false
     if (spec?.kind !== 'claude') return false
     const specEnv = isRecord(spec.env) ? spec.env : {}
     const effective = {
@@ -327,6 +330,7 @@ export function isClaudeCustomProvider(spec, { env = process.env, home = homedir
 }
 
 export function isCustomProviderRoute(spec, options) {
+  if (spec?.wsl !== undefined) return false
   if (spec?.kind === 'codex') return isCodexCustomProvider(spec, options)
   if (spec?.kind === 'claude') return isClaudeCustomProvider(spec, options)
   return false

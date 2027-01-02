@@ -32,6 +32,8 @@ import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
 import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
+import { parseWslRoute } from '../shared/wsl-route.js'
+import { looksLikeWslUncPath, parseWslUncPath } from './local-agents/wsl-paths.js'
 import { NAME_MAX } from './requests.js'
 import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
@@ -1669,7 +1671,8 @@ export function install(rt) {
       if (args.duty && !rt.userSaidIn?.(exec.agent?.id)) return `Could not create the Bot: ${DUTY_REFUSAL}`
       try {
         const avatar = args.avatar ? await readPhoto(args.avatar, exec) : undefined
-        const workDir = args.work_dir ? await rt.cleanWorkDir(args.work_dir) : undefined
+        const folderOpts = typeof args.model === 'string' && parseWslRoute(args.model) !== null ? { route: args.model } : undefined
+        const workDir = args.work_dir ? await rt.cleanWorkDir(args.work_dir, folderOpts) : undefined
         const name = String(args.name ?? '').trim()
         await rt.approveFolder(exec, { path: workDir, who: { en: `the new Bot ${name}`, zh: `新 Bot ${name} ` } })
         const creator = callerBot(exec)
@@ -1722,9 +1725,11 @@ export function install(rt) {
           image = input === null || input === '' ? null : await readPhoto(input, exec)
         }
         const moving = typeof args.work_dir === 'string'
-        const workDir = moving ? await rt.cleanWorkDir(args.work_dir) : undefined
+        const targetModelRef = model || bot.model || bot.appliedModel
+        const folderOpts = typeof targetModelRef === 'string' && parseWslRoute(targetModelRef) !== null ? { route: targetModelRef } : undefined
+        const workDir = moving ? await rt.cleanWorkDir(args.work_dir, folderOpts) : undefined
         if (moving && workDir !== bot.workDir) await rt.approveFolder(exec, { path: workDir, botId: bot.id, who: { en: bot.name, zh: ` ${bot.name} ` } })
-        const extraDirs = args.extra_dirs === undefined ? undefined : await rt.cleanExtraDirs(args.extra_dirs)
+        const extraDirs = args.extra_dirs === undefined ? undefined : await rt.cleanExtraDirs(args.extra_dirs, folderOpts)
         if (extraDirs !== undefined) await rt.approveExtraDirs(exec, { paths: extraDirs, before: bot.extraDirs, botId: bot.id, extra: true, who: { en: bot.name, zh: ` ${bot.name} ` } })
         const roleBefore = bot.role
         const instructionsBefore = bot.instructions
@@ -1782,7 +1787,17 @@ export function install(rt) {
     const room = rt.roomOf(rt.groupOwners.get(exec.agent.id)?.roomId ?? taskEntry?.roomId)
     const taskDir = taskEntry?.workDir !== undefined ? (taskEntry.workDir ?? undefined) : rt.workDirOf({ botId: bot.id, roomId: room?.id })
     const home = taskDir ?? rt.teamFolder()
-    const target = await rt.folderAt(rt.sessionFolder(session), cd)
+    const botWslDistro = parseWslRoute(bot.model ?? bot.appliedModel)?.distribution ?? parseWslRoute(bot.workerModel)?.distribution
+    const target = (botWslDistro !== undefined && process.platform === 'win32' && (cd.startsWith('/') || cd === '~' || cd.startsWith('~/')))
+      ? await rt.cleanWorkDir(cd, { distribution: botWslDistro }).catch(() => undefined)
+      : await rt.folderAt(rt.sessionFolder(session), cd)
+    if (botWslDistro !== undefined && typeof target === 'string' && looksLikeWslUncPath(target)) {
+      const unc = parseWslUncPath(target)
+      if (unc === null) throw new Error(`Invalid WSL folder path: ${target}`)
+      if (unc.distribution.toLowerCase() !== botWslDistro.toLowerCase()) {
+        throw new Error(`Folder ${target} belongs to WSL distribution "${unc.distribution}", not "${botWslDistro}"`)
+      }
+    }
     if (target === undefined || !(await rt.isFolder(target)) || home === undefined || within(target, await rt.real(home))) return next()
     for (const dir of rt.extraDirsOf({ botId: bot.id, roomId: room?.id })) {
       if (within(target, await rt.real(dir))) return next()
@@ -2585,7 +2600,7 @@ export function install(rt) {
   const mainGroupToolsAvailable = (id, scope) => {
     if (scope.hasRooms) return true
     const route = rt.engineOfBot?.(rt.botOf(rt.selfOf(id)))
-    return (splitProfileRoute(route)?.baseRoute ?? route) === 'local-codex-cli'
+    return (splitProfileRoute(route)?.baseRoute ?? parseWslRoute(route)?.engineRoute ?? route) === 'local-codex-cli'
   }
   const scopeKeyOf = (id, scope) => {
     const s = scopeOf(id)

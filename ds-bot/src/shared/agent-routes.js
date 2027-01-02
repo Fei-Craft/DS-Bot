@@ -3,6 +3,23 @@
 // (agent-logos.js); the monogram is for agents without one.
 import { INKS } from './inks.js'
 import { AGENT_LOGOS } from './agent-logos.js'
+import {
+  WSL_ROUTE_PREFIX,
+  isValidWslDistroName,
+  encodeWslRoute,
+  parseWslRoute,
+  isWslRoute,
+  formatWslEngineName,
+} from './wsl-route.js'
+
+export {
+  WSL_ROUTE_PREFIX,
+  isValidWslDistroName,
+  encodeWslRoute,
+  parseWslRoute,
+  isWslRoute,
+  formatWslEngineName,
+}
 
 // Local-agent routes carry this prefix ('local-codex-cli'); the maps below are
 // keyed by the CLI's own name. Custom agents ('local-acp-*') share the 'AC' mark.
@@ -24,7 +41,9 @@ export function splitProfileRoute(route) {
 }
 
 const cliOf = (route) => {
-  if (typeof route !== 'string' || !route.startsWith(PREFIX)) return undefined
+  if (typeof route !== 'string' || !route.startsWith(PREFIX) || route.includes('/')) return undefined
+  const wsl = parseWslRoute(route)
+  if (wsl) return wsl.engineId
   const split = splitProfileRoute(route)
   const base = split ? split.baseRoute : route
   return base.slice(PREFIX.length)
@@ -75,6 +94,16 @@ export const badgeOf = (engine) => {
 export const isLocalRoute = ref => badgeOf(String(ref ?? '').split('/')[0]) !== undefined
 
 export const routeOf = ref => String(ref ?? '').split('/')[0]
+
+export const wslDistributionOf = (ref) => {
+  if (!isLocalRoute(ref)) return undefined
+  return parseWslRoute(ref)?.distribution
+}
+
+export const fallbackRouteName = (route) => {
+  const parsed = parseWslRoute(route)
+  return parsed ? formatWslEngineName(parsed.engineId, parsed.distribution) : String(route ?? '')
+}
 
 // The engine route a model ref runs on: the CLI route for a local agent, or undefined
 // for DS Bot's built-in model loop.

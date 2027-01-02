@@ -6,7 +6,15 @@ import { ownChatSessions } from './threads.js'
 import { workspacePathOf } from './services.js'
 import { mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
+import { parseWslRoute } from '../shared/wsl-route.js'
+import {
+  isPosixAbsolutePath,
+  looksLikeWslUncPath,
+  normalizeWslDirInput,
+  parseWslUncPath,
+  withinCanonicalPath,
+} from './local-agents/wsl-paths.js'
 import { unquote } from './text.js'
 
 const PICK_TIMEOUT_MS = 10 * 60_000
@@ -37,12 +45,8 @@ export function folderCrumbs(folderPath) {
   return steps
 }
 
-const foldPath = path => (process.platform === 'win32' ? path.toLowerCase() : path)
-export const within = (inner, outer) => {
-  const a = foldPath(inner)
-  const b = foldPath(outer)
-  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep)
-}
+export const within = (inner, outer) => withinCanonicalPath(inner, outer, process.platform)
+export const withinProtected = (inner, outer) => withinCanonicalPath(inner, outer, process.platform, { protectData: true })
 
 export const expandHome = text => (text === '~' ? homedir() : /^~[\\/]/.test(text) ? join(homedir(), text.slice(2)) : text)
 
@@ -65,7 +69,18 @@ export function install(rt) {
     if (room !== undefined && botId !== undefined && Object.hasOwn(room.memberDirs ?? {}, botId)) return room.memberDirs[botId] ?? undefined
     return rt.botOf(botId)?.workDir
   }
-  const isFolder = path => stat(path).then(info => info.isDirectory(), () => false)
+  const isFolder = async (path) => {
+    if (looksLikeWslUncPath(path)) {
+      if (process.platform !== 'win32') return false
+      const unc = parseWslUncPath(path)
+      if (unc === null) return false
+      const running = typeof rt.isWslDistroRunning === 'function'
+        ? await rt.isWslDistroRunning(unc.distribution).catch(() => false)
+        : false
+      if (!running) return false
+    }
+    return stat(path).then(info => info.isDirectory(), () => false)
+  }
   const real = path => realpath(path).catch(() => resolve(path))
   // The real path of the deepest part that exists, with the rest after it.
   const realBeyond = async (path) => {
@@ -123,8 +138,8 @@ export function install(rt) {
     const team = await realTeam()
     for (const root of dataRoots()) {
       const data = await real(root)
-      if (within(data, path)) return true
-      if (within(path, data) && !(team !== undefined && within(path, team) && team !== data && within(team, data))) return true
+      if (withinProtected(data, path)) return true
+      if (withinProtected(path, data) && !(team !== undefined && within(path, team) && team !== data && within(team, data))) return true
     }
     return false
   }
@@ -136,16 +151,29 @@ export function install(rt) {
     const team = await realTeam()
     for (const root of dataRoots()) {
       const data = await real(root)
-      if (within(path, data) && !(team !== undefined && within(path, team) && team !== data && within(team, data))) return true
+      if (withinProtected(path, data) && !(team !== undefined && within(path, team) && team !== data && within(team, data))) return true
     }
     return false
   }
 
   // Saved as the real path, which is what a Session's cwd shows. Undefined means the
   // team workspace.
-  async function cleanWorkDir(input) {
+  async function cleanWorkDir(input, options = {}) {
     const text = unquote(input)
     if (text === '') return undefined
+    const distribution = options?.distribution ?? (typeof options?.route === 'string' ? parseWslRoute(options.route)?.distribution : undefined)
+    if (process.platform === 'win32') {
+      if (distribution !== undefined || looksLikeWslUncPath(text)) {
+        const normalizeWsl = rt.normalizeWslDirInput ?? normalizeWslDirInput
+        const resolvedWsl = await normalizeWsl(text, { distribution })
+        return workFolder(resolvedWsl)
+      }
+      if (isPosixAbsolutePath(text)) {
+        throw new Error(`Give the full path of the folder, not ${text}`)
+      }
+    } else if (looksLikeWslUncPath(text)) {
+      throw new Error(`WSL folder paths are only supported on Windows: ${text}`)
+    }
     const expanded = expandHome(text)
     if (!isAbsolute(expanded)) throw new Error(`Give the full path of the folder, not ${text}`)
     let path
@@ -155,7 +183,13 @@ export function install(rt) {
       throw new Error(`There is no folder at ${text}`)
     }
     if (!(await isFolder(path))) throw new Error(`${text} is a file, not a folder`)
-    return workFolder(path)
+    return workFolder(await normalizeResolvedFolder(path))
+  }
+
+  // A drive path can resolve through a Windows directory link into WSL.
+  async function normalizeResolvedFolder(path) {
+    if (process.platform !== 'win32' || !looksLikeWslUncPath(path)) return path
+    return (rt.normalizeWslDirInput ?? normalizeWslDirInput)(path)
   }
 
   // A folder, as a real path, as a working folder: undefined for the team workspace.
@@ -169,6 +203,9 @@ export function install(rt) {
   // folder and its files stay as they are.
   async function setTeamWorkspace(input) {
     const text = unquote(input)
+    if (looksLikeWslUncPath(text)) {
+      throw new Error(`Team workspace must be a local folder, not a WSL path: ${text}`)
+    }
     const expanded = expandHome(text)
     if (text === '' || !isAbsolute(expanded)) throw new Error(`Give the full path of the folder, not ${text}`)
     // The plugin's own default lies in DSH's data, and going back to it stays possible: that
@@ -176,10 +213,11 @@ export function install(rt) {
     const fallback = resolve(defaultTeamFolder())
     const own = join(await realBeyond(dirname(fallback)), basename(fallback))
     const holdsData = async (path) => {
+      if (looksLikeWslUncPath(path)) throw new Error(`Team workspace must be a local folder, not a WSL path: ${text}`)
       const roots = await Promise.all(dataRoots().map(real))
-      if (roots.some(data => within(data, path))) return true
+      if (roots.some(data => withinProtected(data, path))) return true
       if (path === own && await realBeyond(fallback) === own) return false
-      return roots.some(data => within(path, data))
+      return roots.some(data => withinProtected(path, data))
     }
     // A folder to be made counts where it would be made: a link above it can lead into the data.
     if (await holdsData(await realBeyond(resolve(expanded)))) throw new Error(`${text} holds DeepSeek Harness data, so it cannot be the team workspace`)
@@ -318,15 +356,22 @@ export function install(rt) {
     const text = typeof rawPath === 'string' ? unquote(rawPath) : ''
     let folder = home
     if (text !== '') {
-      const expanded = resolve(expandHome(text))
-      let info
-      try {
-        info = await stat(expanded)
-      } catch {
-        throw new Error(`There is no folder at ${text}`)
+      if (looksLikeWslUncPath(text)) {
+        if (process.platform !== 'win32') throw new Error(`WSL folder paths are only supported on Windows: ${text}`)
+        if (parseWslUncPath(text) === null) throw new Error(`Invalid WSL folder path: ${text}`)
+        const normalizeWsl = rt.normalizeWslDirInput ?? normalizeWslDirInput
+        folder = await normalizeWsl(text)
+      } else {
+        const expanded = resolve(expandHome(text))
+        let info
+        try {
+          info = await stat(expanded)
+        } catch {
+          throw new Error(`There is no folder at ${text}`)
+        }
+        if (!info.isDirectory()) throw new Error(`${text} is a file, not a folder`)
+        folder = await normalizeResolvedFolder(await realpath(expanded).catch(() => expanded))
       }
-      if (!info.isDirectory()) throw new Error(`${text} is a file, not a folder`)
-      folder = await realpath(expanded).catch(() => expanded)
     } else {
       folder = await realpath(home).catch(() => home)
     }
@@ -361,11 +406,14 @@ export function install(rt) {
     const totalCount = combined.length
     const truncated = totalCount > FOLDER_LIST_MAX
     const parent = dirname(folder)
+    const crumbs = folderCrumbs(folder)
+    const wsl = parseWslUncPath(folder)
+    if (wsl) crumbs.shift()
     return {
       path: folder,
-      parent: parent === folder ? null : parent,
+      parent: parent === folder || (wsl && crumbs.length === 1) ? null : parent,
       home,
-      crumbs: folderCrumbs(folder),
+      crumbs,
       entries: combined.slice(0, FOLDER_LIST_MAX),
       truncated,
     }
@@ -375,15 +423,23 @@ export function install(rt) {
     const parentText = unquote(String(parentPath ?? ''))
     const name = String(rawName ?? '').trim()
     if (!folderNameOk(name)) throw new Error('Invalid folder name')
-    const expandedParent = expandHome(parentText)
-    if (parentText === '' || !isAbsolute(expandedParent)) throw new Error(`Give the full path of the folder, not ${parentText}`)
     let realParent
-    try {
-      realParent = await realpath(expandedParent)
-    } catch {
-      throw new Error(`There is no folder at ${parentText}`)
+    if (looksLikeWslUncPath(parentText)) {
+      if (process.platform !== 'win32') throw new Error(`WSL folder paths are only supported on Windows: ${parentText}`)
+      if (parseWslUncPath(parentText) === null) throw new Error(`Invalid WSL folder path: ${parentText}`)
+      const normalizeWsl = rt.normalizeWslDirInput ?? normalizeWslDirInput
+      realParent = await normalizeWsl(parentText)
+    } else {
+      const expandedParent = expandHome(parentText)
+      if (parentText === '' || !isAbsolute(expandedParent)) throw new Error(`Give the full path of the folder, not ${parentText}`)
+      try {
+        realParent = await realpath(expandedParent)
+      } catch {
+        throw new Error(`There is no folder at ${parentText}`)
+      }
+      realParent = await normalizeResolvedFolder(realParent)
+      if (!(await isFolder(realParent))) throw new Error(`${parentText} is a file, not a folder`)
     }
-    if (!(await isFolder(realParent))) throw new Error(`${parentText} is a file, not a folder`)
     const target = join(realParent, name)
     if (await guarded(target)) throw new Error(`${target} holds DeepSeek Harness data, so folders cannot be created there`)
     try {
@@ -411,7 +467,23 @@ export function install(rt) {
             if (dir && !known.has(dir)) known.set(dir, basename(dir) || dir)
           }
         }
-        const present = await Promise.all([...known].map(async ([path, title]) => (await isFolder(path) ? { path, title } : undefined)))
+        // Check running WSL distros once before stat()ing any saved WSL UNC path so
+        // stopped distributions (e.g. recovery distros) are never woken up.
+        let runningWslDistros = null
+        const hasWslUnc = [...known.keys()].some(path => looksLikeWslUncPath(path))
+        if (hasWslUnc && process.platform === 'win32') {
+          const listed = typeof rt.listRunningWslDistros === 'function'
+            ? await rt.listRunningWslDistros().catch(() => ({ ok: false, distributions: [] }))
+            : { ok: false, distributions: [] }
+          runningWslDistros = new Set((listed?.distributions ?? []).map(d => d.name.toLowerCase()))
+        }
+        const present = await Promise.all([...known].map(async ([path, title]) => {
+          if (looksLikeWslUncPath(path)) {
+            const unc = parseWslUncPath(path)
+            if (unc === null || runningWslDistros === null || !runningWslDistros.has(unc.distribution.toLowerCase())) return undefined
+          }
+          return (await stat(path).then(info => info.isDirectory(), () => false)) ? { path, title } : undefined
+        }))
         const kind = picker()?.kind
         const data = rt.dshHome && resolve(rt.home) === resolve(rt.dshHome, 'bot') ? rt.dshHome : rt.home
         return {
@@ -429,6 +501,9 @@ export function install(rt) {
       case 'folder-list': {
         const browse = picker()
         const target = typeof body.path === 'string' && body.path !== '' ? body.path : undefined
+        if (target !== undefined && looksLikeWslUncPath(unquote(target))) {
+          return await listHostFolders(target, { includeHidden: body.includeHidden === true })
+        }
         if (browse?.kind === 'browse' && body.includeHidden !== true) {
           const listing = await browse.list(target, signal)
           return { path: listing.path, home: listing.home, crumbs: listing.crumbs, entries: listing.entries, truncated: listing.truncated }

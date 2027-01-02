@@ -12,6 +12,7 @@ import { BotSettingsForm, InlineText } from './bot-settings.js'
 import { GroupSettingsForm, GroupTodos, ROOM_MODES, roomSubtitle, shownMode } from './group-settings.js'
 import { ModelMenu, modelOf } from './model-menu.js'
 import { WorkingFolders } from './folder-menu.js'
+import { botEngineOf, wslDistributionOf } from '../shared/agent-routes.js'
 import { MemoryRow } from './memory-panel.js'
 import { ScheduleSummary } from './schedules.js'
 import { useGlide, useMorph } from './motion.js'
@@ -418,6 +419,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
           h(WorkingFolders, {
             workDir: bot.workDir,
             extraDirs: bot.extraDirs ?? [],
+            distribution: wslDistributionOf(botEngineOf(bot)),
             multiple: bot.private !== true,
             compact: true,
             wide: true,

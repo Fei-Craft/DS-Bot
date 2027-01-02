@@ -12,7 +12,7 @@ import { defaultPreset, presetState } from './agent-preset.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu, useAgentModels } from './model-menu.js'
 import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-cards.js'
-import { agentAvatar, modelsFor, routeOf } from '../shared/agent-routes.js'
+import { agentAvatar, modelsFor, routeOf, wslDistributionOf } from '../shared/agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
 import { WorkMode } from './work-mode.js'
@@ -59,6 +59,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const local = mode === 'local'
   const chosen = local ? agentModel : model
   const chosenEffort = local ? agentEffort : effort
+  const chosenDistribution = local ? wslDistributionOf(chosen) : undefined
   useEscape(onBack)
   useCloseLayer(onBack)
   const fallbackName = freshBotName(roster, t('New Bot'))
@@ -158,6 +159,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         h(FolderMenu, {
           value: workDir || undefined,
           extraDirs,
+          distribution: chosenDistribution,
           multiple: true,
           wide: true,
           portalRef,

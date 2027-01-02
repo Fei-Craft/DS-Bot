@@ -8,7 +8,7 @@ import { ModelMenu, modelOf } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { presetHint, presetState, presetUpdate } from './agent-preset.js'
 import { EngineSwitchConfirm } from './agent-cards.js'
-import { botEngineOf } from '../shared/agent-routes.js'
+import { botEngineOf, fallbackRouteName, wslDistributionOf } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
 import { Collapse } from './ui/popover.js'
 import { WorkingFolders } from './folder-menu.js'
@@ -53,7 +53,7 @@ export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, d
   const currentEngine = botEngineOf(bot)
   const engineName = currentEngine === undefined
     ? t('Model API')
-    : ((roster?.models ?? []).find(model => model.provider === currentEngine)?.providerName ?? currentEngine)
+    : ((roster?.models ?? []).find(model => model.provider === currentEngine)?.providerName ?? fallbackRouteName(currentEngine))
   useEffect(() => {
     confirmGenRef.current += 1
     setStaged(null)
@@ -244,6 +244,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
   const duplicate = () => (readOnly ? undefined : run(actions.duplicateBot(bot.id).then(copy => actions.openSession(copy.id))))
   const remove = () => { if (readOnly) return; if (confirming) void run(actions.deleteBot(bot.id)); else setConfirming(true) }
   const modelNote = modelHint(bot, roster)
+  const botDistribution = wslDistributionOf(botEngineOf(bot))
   // DSH settings can change the model list at any time; the hint should match it.
   useEffect(() => { void actions.refreshModels?.() }, [bot.id])
   return h('div', { className: 'bt-bs' },
@@ -280,6 +281,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
       h(WorkingFolders, {
         workDir: bot.workDir,
         extraDirs: bot.extraDirs,
+        distribution: botDistribution,
         multiple: bot.private !== true,
         actions,
         run,

@@ -7,6 +7,7 @@ import { lstatSync, readFileSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { isWslRoute } from '../../shared/wsl-route.js'
 import { cleanEnv, findExecutable, launchOf, probeSignIn, processGroupAlive, runProbeCommand, signalProcessGroup, spawnAgent, terminateChild } from './discover.js'
 import { ENGINES, antigravityUnifiedLoginAvailable, ensureSecureSocketDir, grokSocketIsolationAvailable, MIN_GROK_SOCKET_VERSION, signedInFor, splitProfileRoute, supportsProfiles } from './engines.js'
 
@@ -260,7 +261,7 @@ function envString(env, key, platform = process.platform) {
 // Extracts strictly non-secret account identity (email/username + plan) from a
 // CLI's local credential file when available. Never returns or logs tokens.
 export function readFileAccountIdentity(spec, { home = homedir(), platform = process.platform, env = process.env } = {}) {
-  if (spec === undefined || spec === null) return { accountLabel: null, plan: null }
+  if (spec === undefined || spec === null || spec.wsl !== undefined) return { accountLabel: null, plan: null }
   if (spec.id === 'codex-cli') {
     const dir = spec.profile === true
       ? spec.profileDir
@@ -672,13 +673,26 @@ export class AccountManager {
     if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
     if (typeof route !== 'string' || route.trim() === '') throw Object.assign(new Error('A local agent route is required'), { code: 'bot/invalid' })
     const clean = route.trim()
+    if (isWslRoute(clean)) {
+      throw Object.assign(
+        new Error('WSL local agents use credentials inside their Linux distribution; sign in from that WSL distribution terminal instead'),
+        { code: 'bot/unsupported' },
+      )
+    }
     if (typeof this.deps.scan === 'function') await this.deps.scan().catch(() => {})
     const spec = this.deps.specForRoute(clean)
     if (spec === undefined) throw Object.assign(new Error(`Unknown local agent ${clean}`), { code: 'bot/not-found' })
+    if (spec.wsl !== undefined) {
+      throw Object.assign(
+        new Error('WSL local agents use credentials inside their Linux distribution; sign in from that WSL distribution terminal instead'),
+        { code: 'bot/unsupported' },
+      )
+    }
     return { route: clean, spec }
   }
 
   executableOf(spec) {
+    if (spec?.wsl !== undefined) return undefined
     if (spec.profile === true) {
       return this.deps.executableForBase?.(spec.baseRoute)
     }
@@ -1313,6 +1327,12 @@ export class AccountManager {
 
   async cancelLogin(route) {
     const clean = await this.resolveRouteLenient(route)
+    if (isWslRoute(clean)) {
+      throw Object.assign(
+        new Error('WSL local agents use credentials inside their Linux distribution; sign in from that WSL distribution terminal instead'),
+        { code: 'bot/unsupported' },
+      )
+    }
     return this.withLock(clean, async () => {
       const run = this.runs.get(clean)
       if (run === undefined) return { route: clean, state: 'idle' }
@@ -1475,7 +1495,7 @@ export class AccountManager {
   async readAccountIdentity(route, { spec: providedSpec, executable: providedExecutable, force = false } = {}) {
     if (this.disposed) return { accountLabel: null, plan: null }
     const clean = typeof route === 'string' ? route.trim() : ''
-    if (clean === '') return { accountLabel: null, plan: null }
+    if (clean === '' || isWslRoute(clean) || providedSpec?.wsl !== undefined) return { accountLabel: null, plan: null }
     if (!force) {
       const cached = this.identityCache.get(clean)
       const ttl = cached?.retry === true ? IDENTITY_RETRY_TTL_MS : IDENTITY_TTL_MS

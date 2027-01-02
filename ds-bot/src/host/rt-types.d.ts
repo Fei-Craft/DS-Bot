@@ -1078,6 +1078,8 @@ export interface HostRuntime {
   isWorkDispatching: any
   /** @owner src/host/dsh-adapter.js */
   isWorkStopping: any
+  /** @owner src/host/local-agents/index.js */
+  isWslDistroRunning: any
   /** @owner src/host/jobs.js */
   jobEndpoint: any
   /** @owner src/host/handoffs.js */
@@ -1124,6 +1126,8 @@ export interface HostRuntime {
   ledger: any
   /** @owner src/host/groups.js */
   lineWriteKeysOf: any
+  /** @owner src/host/local-agents/index.js */
+  listRunningWslDistros: any
   /** @owner src/host/turns.js */
   live: any
   /** @owner src/host/session-pool.js */
@@ -1242,6 +1246,8 @@ export interface HostRuntime {
   nameSubWork: any
   /** @owner src/host/handoffs.js */
   needInputWorksFor: any
+  /** @owner src/host/local-agents/index.js */
+  normalizeWslDirInput: any
   /** @owner src/host/bot-tasks.js */
   noteAdmittedRpc: any
   /** @owner src/host/session-recovery.js */
@@ -2128,6 +2134,10 @@ export interface HostRuntime {
   touchRoomWorkGrace: any
   /** @owner src/host/session-pool.js */
   touchSession: any
+  /** @owner src/host/local-agents/index.js */
+  toWslGuestPath: any
+  /** @owner src/host/local-agents/index.js */
+  toWslHostPath: any
   /** @owner src/host/changes.js */
   turnChanges: any
   /** @owner src/host/turns.js */
@@ -2266,6 +2276,10 @@ export interface HostRuntime {
   writeRestNote: any
   /** @owner src/host/store.js */
   writeSegmentNote: any
+  /** @owner src/host/local-agents/index.js */
+  wslDistributionOfRoute: any
+  /** @owner src/host/local-agents/index.js */
+  wslInventory: any
   /** @owner src/host/xai-plan.js */
   xaiPlanEndpoint: any
   /** @owner src/host/xai-plan.js */
