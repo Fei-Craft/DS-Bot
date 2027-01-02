@@ -86091,6 +86091,16 @@ var NAMED_PHRASES = Object.assign(/* @__PURE__ */ Object.create(null), {
 });
 var FAILED_SUFFIX = /\s+[—-]\s+failed$/i;
 var READ_ONLY_BLOCKED = /^blocked in read-only mode:\s*/i;
+var PRIVATE_KEY_RE = /-----[A-Z0-9 ]*PRIVATE KEY-----/i;
+var stripCliPrefix = (raw) => String(raw ?? "").replace(/^\s*▸\s*/, "");
+var CLI_HEAD_CATEGORIES = [
+  [/^(?:web_?search|search_?web)$/i, "Searching online", "searching"],
+  [/^(?:fetch|web_?fetch|browse|browser)$/i, "Reading a page", "searching"],
+  [/^(?:run|shell|bash|pwsh|powershell|exec|command|terminal)$/i, "Running shell commands", "working"],
+  [/^(?:read|view|cat|open|notebookread)$/i, "Opening a file", "searching"],
+  [/^(?:search|grep|glob|list|ls|find|list_dir)$/i, "Looking through files", "searching"],
+  [/^(?:edit|write|patch|apply|replace|search_replace|delete|move|update)$/i, "Writing changes", "working"]
+];
 var SECRET_RES = [
   [/\b(Authorization)\s*:\s*(?:Bearer|Basic)\s+\S+/gi, "$1: [hidden]"],
   [/\b(api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|client[-_]?secret|password|passwd|secret|private[-_]?key)\b(\s*[=:]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1$2[hidden]"]
@@ -86128,7 +86138,7 @@ function isExcludedHeadToken(text) {
   return isToolSummaryExcluded(head);
 }
 function normalizeCliDesc(raw) {
-  const withoutPrefix = String(raw ?? "").replace(/^\s*▸\s*/, "");
+  const withoutPrefix = stripCliPrefix(raw);
   const firstLine = withoutPrefix.split(/\r?\n/).find((line) => line.trim() !== "") ?? "";
   return firstLine.replaceAll("`", "").replace(/\s+/g, " ").trim();
 }
@@ -86139,7 +86149,7 @@ function clip4(text, max) {
 }
 function sanitizeRole(raw) {
   let text = String(raw ?? "").replaceAll("`", "").replace(/\s+/g, " ").trim();
-  if (!text || /-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(text) || /\bbearer\s+\S+/i.test(text) || detectSecrets(text).length) return "";
+  if (!text || PRIVATE_KEY_RE.test(text) || /\bbearer\s+\S+/i.test(text) || detectSecrets(text).length) return "";
   for (const [p, r] of SECRET_RES) {
     p.lastIndex = 0;
     text = text.replace(p, r);
@@ -86149,7 +86159,7 @@ function sanitizeRole(raw) {
   return clip4(text, 48);
 }
 function cliActivityCategory(line) {
-  const text = String(line ?? "").replace(/^\s*▸\s*/, "").replaceAll("`", "").replace(/\s+/g, " ").trim();
+  const text = stripCliPrefix(line).replaceAll("`", "").replace(/\s+/g, " ").trim();
   if (text === "" || metaToolTextName(text) !== void 0) return null;
   const head = text.split(/[\s:()[\]]+/)[0] ?? "";
   const waitMany = /^waiting on (\d+) subagents\b/i.exec(text);
@@ -86164,23 +86174,18 @@ function cliActivityCategory(line) {
     const role = sanitizeRole(roleMatch?.[1]?.split("·")[0]);
     return role ? { labelKey: "Running subagent · {role}", labelParams: { role }, state: "working" } : { labelKey: "Running subagent", state: "working" };
   }
-  if (/^(?:web_?search|search_?web)$/i.test(head)) return { labelKey: "Searching online", state: "searching" };
-  if (/^(?:fetch|web_?fetch|browse|browser)$/i.test(head)) return { labelKey: "Reading a page", state: "searching" };
-  if (/^(?:run|shell|bash|pwsh|powershell|exec|command|terminal)$/i.test(head)) return { labelKey: "Running shell commands", state: "working" };
-  if (/^(?:read|view|cat|open|notebookread)$/i.test(head)) return { labelKey: "Opening a file", state: "searching" };
-  if (/^(?:search|grep|glob|list|ls|find|list_dir)$/i.test(head)) return { labelKey: "Looking through files", state: "searching" };
-  if (/^(?:edit|write|patch|apply|replace|search_replace|delete|move|update)$/i.test(head)) return { labelKey: "Writing changes", state: "working" };
-  return null;
+  const hit = CLI_HEAD_CATEGORIES.find(([pattern]) => pattern.test(head));
+  return hit ? { labelKey: hit[1], state: hit[2] } : null;
 }
 function classifyCliActivity(raw) {
   if (typeof raw !== "string") return null;
-  const full2 = raw.replace(/^\s*▸\s*/, "").trim();
+  const full2 = stripCliPrefix(raw).trim();
   const hasFailedSuffix = FAILED_SUFFIX.test(full2);
   const desc = normalizeCliDesc(hasFailedSuffix ? full2.replace(FAILED_SUFFIX, "").trim() : full2);
   if (desc === "") return null;
   const blocked = READ_ONLY_BLOCKED.test(desc);
   const base = (blocked ? desc.replace(READ_ONLY_BLOCKED, "") : desc).trim();
-  if (base === "" || metaToolTextName(base) !== void 0 || isExcludedHeadToken(base) || /-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(base)) return null;
+  if (base === "" || metaToolTextName(base) !== void 0 || isExcludedHeadToken(base) || PRIVATE_KEY_RE.test(base)) return null;
   const cat = cliActivityCategory(base);
   return { ...cat ?? { labelKey: "Using a tool" }, failed: hasFailedSuffix || blocked, rawDesc: base };
 }
@@ -92350,6 +92355,7 @@ var PHRASES2 = {
 };
 var GROUP_PHRASES = { create_group: "Creating a group", update_group: "Updating the group", delete_group: "Deleting the group", post_to_group: "Posting in the group" };
 function toolActivity(name, arg, findBot2, self) {
+  const say = (label, state) => ({ label, state });
   switch (name) {
     case "ask_user":
       return null;
@@ -92357,61 +92363,61 @@ function toolActivity(name, arg, findBot2, self) {
       return null;
     case "tool_search":
     case "capabilities":
-      return { label: t("Preparing tools"), state: "working" };
+      return say(t("Preparing tools"), "working");
     case "list_secrets":
-      return { label: t("Checking the keys"), state: "searching" };
+      return say(t("Checking the keys"), "searching");
     case "ask_user_question":
-      return { label: t("Waiting for your answer"), state: "alert" };
+      return say(t("Waiting for your answer"), "alert");
     case "group_relay":
       return { relay: true, state: "orbit" };
     case "message_bot":
     case "delegate_work": {
       const target = findBot2(arg("to"));
-      return { label: target ? t("Delegating to {name}", { name: target.name }) : t("Delegating to another Bot"), state: "sending" };
+      return say(target ? t("Delegating to {name}", { name: target.name }) : t("Delegating to another Bot"), "sending");
     }
     case "ask_back":
-      return { label: t("Asking a teammate"), state: "sending" };
+      return say(t("Asking a teammate"), "sending");
     case "answer_work":
-      return { label: t("Answering a teammate"), state: "sending" };
+      return say(t("Answering a teammate"), "sending");
     case "cancel_work": {
       const target = findBot2(arg("target"));
-      return { label: target ? t("Cancelling work for {name}", { name: target.name }) : t("Cancelling delegated work"), state: "sending" };
+      return say(target ? t("Cancelling work for {name}", { name: target.name }) : t("Cancelling delegated work"), "sending");
     }
     case "note_bot": {
       const target = findBot2(arg("to"));
-      return { label: target ? t("Leaving a note for {name}", { name: target.name }) : t("Leaving a note"), state: "sending" };
+      return say(target ? t("Leaving a note for {name}", { name: target.name }) : t("Leaving a note"), "sending");
     }
     case "stop_bot": {
       const target = findBot2(arg("bot"));
-      return { label: target ? t("Stopping {name}", { name: target.name }) : t("Stopping another Bot"), state: "sending" };
+      return say(target ? t("Stopping {name}", { name: target.name }) : t("Stopping another Bot"), "sending");
     }
     case "create_bot":
-      return { label: t("Creating {name}", { name: arg("name") ?? t("a Bot") }), state: "sending" };
+      return say(t("Creating {name}", { name: arg("name") ?? t("a Bot") }), "sending");
     case "update_bot": {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
-      return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
+      return say(t("Updating {name}", { name: target?.name ?? t("a Bot") }), "sending");
     }
     case "come_back":
-      return { label: t("Setting when to come back"), state: "working" };
+      return say(t("Setting when to come back"), "working");
     case "list_bots":
-      return { label: t("Checking the team"), state: "searching" };
+      return say(t("Checking the team"), "searching");
     case "read_group_chat":
-      return { label: t("Reading {name}", { name: arg("group") ?? t("a group chat") }), state: "searching" };
+      return say(t("Reading {name}", { name: arg("group") ?? t("a group chat") }), "searching");
     case "read_own_chat":
-      return { label: t("Looking back through the chat"), state: "searching" };
+      return say(t("Looking back through the chat"), "searching");
     case "bot_remember":
     case "remember":
-      return { label: t("Saving to memory"), state: "working" };
+      return say(t("Saving to memory"), "working");
     case "bot_forget":
     case "forget":
-      return { label: t("Updating memory"), state: "working" };
+      return say(t("Updating memory"), "working");
     case "bot_recall":
     case "recall":
-      return { label: t("Checking memory"), state: "searching" };
+      return say(t("Checking memory"), "searching");
     default:
-      if (GROUP_PHRASES[name]) return { label: t(GROUP_PHRASES[name]), state: "sending" };
+      if (GROUP_PHRASES[name]) return say(t(GROUP_PHRASES[name]), "sending");
       const phrase = TOOL_PHRASES.find(([pattern]) => pattern.test(name))?.[1];
-      return { label: phrase ? t(phrase) : null, state: toolState(name) };
+      return say(phrase ? t(phrase) : null, toolState(name));
   }
 }
 function localActivityNote(raw, fallbackTool) {

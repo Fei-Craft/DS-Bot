@@ -274,15 +274,16 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
     }
   }
   if (source.kind === 'compact-checkpoint') return null
+  const eventRow = (eventKind, extra) => ({ kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind, ...extra })
   if (source.kind === 'bot') {
     if (source.handoff === true) return { kind: 'part-start', key: `part:${event.seq}`, seq: event.seq, time: event.time, turn }
-    if (source.role === 'update') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'update' }
+    if (source.role === 'update') return eventRow('update')
     if (HIDDEN_BOT_ROLES.has(source.role) || source.deferred === true || source.silent === true || source.role === 'note' || source.role === 'cancelled' || isWorkerResultSource(source)) return null
-    if (source.role === 'resume' || source.resumed === true) return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'resume' }
-    if (source.role === 'retry' || source.retried === true) return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'retry' }
-    if (source.role === 'continue') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'continue' }
-    if (SELF_START_ROLES.has(source.role)) return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: source.role, text: source.note }
-    if (source.role === 'report') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'report', roomId: source.roomId }
+    if (source.role === 'resume' || source.resumed === true) return eventRow('resume')
+    if (source.role === 'retry' || source.retried === true) return eventRow('retry')
+    if (source.role === 'continue') return eventRow('continue')
+    if (SELF_START_ROLES.has(source.role)) return eventRow(source.role, { text: source.note })
+    if (source.role === 'report') return eventRow('report', { roomId: source.roomId })
     if (
       source.role === 'request'
       || source.role === 'reply'
@@ -290,16 +291,10 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
       || source.role === 'ask_back'
       || source.role === 'answer'
     ) {
-      return {
-        kind: 'event',
-        key: `ev:${event.seq}`,
-        seq: event.seq,
-        time: event.time,
-        turn,
-        eventKind: source.role,
+      return eventRow(source.role, {
         botId: source.senderSessionId ?? null,
         name: source.senderName ?? null,
-      }
+      })
     }
     return null
   }
@@ -307,18 +302,12 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
     const fullText = contentText(content)
     if (isScheduleChangeText(fullText)) return null
     const prompts = reminderPrompts(fullText)
-    return {
-      kind: 'event',
-      key: `ev:${event.seq}`,
-      seq: event.seq,
-      time: event.time,
-      turn,
-      eventKind: 'schedule',
+    return eventRow('schedule', {
       text: prompts.join(' · ').slice(0, 80),
       fullText,
       content,
       source,
-    }
+    })
   }
   if (classic) {
     const trigger = triggerMetaForSource(source, content)

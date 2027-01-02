@@ -31,6 +31,16 @@ const NAMED_PHRASES = Object.assign(Object.create(null), {
 
 const FAILED_SUFFIX = /\s+[—-]\s+failed$/i
 const READ_ONLY_BLOCKED = /^blocked in read-only mode:\s*/i
+const PRIVATE_KEY_RE = /-----[A-Z0-9 ]*PRIVATE KEY-----/i
+const stripCliPrefix = raw => String(raw ?? '').replace(/^\s*▸\s*/, '')
+const CLI_HEAD_CATEGORIES = [
+  [/^(?:web_?search|search_?web)$/i, 'Searching online', 'searching'],
+  [/^(?:fetch|web_?fetch|browse|browser)$/i, 'Reading a page', 'searching'],
+  [/^(?:run|shell|bash|pwsh|powershell|exec|command|terminal)$/i, 'Running shell commands', 'working'],
+  [/^(?:read|view|cat|open|notebookread)$/i, 'Opening a file', 'searching'],
+  [/^(?:search|grep|glob|list|ls|find|list_dir)$/i, 'Looking through files', 'searching'],
+  [/^(?:edit|write|patch|apply|replace|search_replace|delete|move|update)$/i, 'Writing changes', 'working'],
+]
 const SECRET_RES = [
   [/\b(Authorization)\s*:\s*(?:Bearer|Basic)\s+\S+/gi, '$1: [hidden]'],
   [/\b(api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|client[-_]?secret|password|passwd|secret|private[-_]?key)\b(\s*[=:]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1$2[hidden]'],
@@ -78,7 +88,7 @@ function isExcludedHeadToken(text) {
 }
 
 function normalizeCliDesc(raw) {
-  const withoutPrefix = String(raw ?? '').replace(/^\s*▸\s*/, '')
+  const withoutPrefix = stripCliPrefix(raw)
   const firstLine = withoutPrefix.split(/\r?\n/).find(line => line.trim() !== '') ?? ''
   return firstLine.replaceAll('`', '').replace(/\s+/g, ' ').trim()
 }
@@ -91,7 +101,7 @@ function clip(text, max) {
 
 function sanitizeRole(raw) {
   let text = String(raw ?? '').replaceAll('`', '').replace(/\s+/g, ' ').trim()
-  if (!text || /-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(text) || /\bbearer\s+\S+/i.test(text) || detectSecrets(text).length) return ''
+  if (!text || PRIVATE_KEY_RE.test(text) || /\bbearer\s+\S+/i.test(text) || detectSecrets(text).length) return ''
   for (const [p, r] of SECRET_RES) { p.lastIndex = 0; text = text.replace(p, r) }
   text = text.replace(/\s+at\s+(?:async\s+)?\S+\s*\([^\n]*\)|\s+at\s+\S+:\d+:\d+/, '').replace(/\s+/g, ' ').trim()
   // Roles are short human labels; URLs, JSON, key=value pairs, or other punctuation
@@ -104,7 +114,7 @@ function sanitizeRole(raw) {
 // through it too, so both surfaces read one vocabulary (state/waiting only for live
 // activity; summary items ignore them).
 export function cliActivityCategory(line) {
-  const text = String(line ?? '').replace(/^\s*▸\s*/, '').replaceAll('`', '').replace(/\s+/g, ' ').trim()
+  const text = stripCliPrefix(line).replaceAll('`', '').replace(/\s+/g, ' ').trim()
   if (text === '' || metaToolTextName(text) !== undefined) return null
   const head = text.split(/[\s:()[\]]+/)[0] ?? ''
   const waitMany = /^waiting on (\d+) subagents\b/i.exec(text)
@@ -124,26 +134,21 @@ export function cliActivityCategory(line) {
       ? { labelKey: 'Running subagent · {role}', labelParams: { role }, state: 'working' }
       : { labelKey: 'Running subagent', state: 'working' }
   }
-  if (/^(?:web_?search|search_?web)$/i.test(head)) return { labelKey: 'Searching online', state: 'searching' }
-  if (/^(?:fetch|web_?fetch|browse|browser)$/i.test(head)) return { labelKey: 'Reading a page', state: 'searching' }
-  if (/^(?:run|shell|bash|pwsh|powershell|exec|command|terminal)$/i.test(head)) return { labelKey: 'Running shell commands', state: 'working' }
-  if (/^(?:read|view|cat|open|notebookread)$/i.test(head)) return { labelKey: 'Opening a file', state: 'searching' }
-  if (/^(?:search|grep|glob|list|ls|find|list_dir)$/i.test(head)) return { labelKey: 'Looking through files', state: 'searching' }
-  if (/^(?:edit|write|patch|apply|replace|search_replace|delete|move|update)$/i.test(head)) return { labelKey: 'Writing changes', state: 'working' }
-  return null
+  const hit = CLI_HEAD_CATEGORIES.find(([pattern]) => pattern.test(head))
+  return hit ? { labelKey: hit[1], state: hit[2] } : null
 }
 
 function classifyCliActivity(raw) {
   if (typeof raw !== 'string') return null
   // Detect trailing ` — failed` on the full trimmed text before collapsing multiline
   // inputs to their first line so multiline failure replays keep their failed flag.
-  const full = raw.replace(/^\s*▸\s*/, '').trim()
+  const full = stripCliPrefix(raw).trim()
   const hasFailedSuffix = FAILED_SUFFIX.test(full)
   const desc = normalizeCliDesc(hasFailedSuffix ? full.replace(FAILED_SUFFIX, '').trim() : full)
   if (desc === '') return null
   const blocked = READ_ONLY_BLOCKED.test(desc)
   const base = (blocked ? desc.replace(READ_ONLY_BLOCKED, '') : desc).trim()
-  if (base === '' || metaToolTextName(base) !== undefined || isExcludedHeadToken(base) || /-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(base)) return null
+  if (base === '' || metaToolTextName(base) !== undefined || isExcludedHeadToken(base) || PRIVATE_KEY_RE.test(base)) return null
   const cat = cliActivityCategory(base)
   return { ...(cat ?? { labelKey: 'Using a tool' }), failed: hasFailedSuffix || blocked, rawDesc: base }
 }

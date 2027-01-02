@@ -2234,54 +2234,53 @@ export const PHRASES = {
 }
 const GROUP_PHRASES = { create_group: 'Creating a group', update_group: 'Updating the group', delete_group: 'Deleting the group', post_to_group: 'Posting in the group' }
 function toolActivity(name, arg, findBot, self) {
+  const say = (label, state) => ({ label, state })
   switch (name) {
     case 'ask_user': return null
     case 'request_secret': return null
     case 'tool_search':
-    case 'capabilities': return { label: t('Preparing tools'), state: 'working' }
-    case 'list_secrets': return { label: t('Checking the keys'), state: 'searching' }
-    case 'ask_user_question': return { label: t('Waiting for your answer'), state: 'alert' }
+    case 'capabilities': return say(t('Preparing tools'), 'working')
+    case 'list_secrets': return say(t('Checking the keys'), 'searching')
+    case 'ask_user_question': return say(t('Waiting for your answer'), 'alert')
     case 'group_relay': return { relay: true, state: 'orbit' }
     case 'message_bot':
     case 'delegate_work': {
       const target = findBot(arg('to'))
-      return { label: target ? t('Delegating to {name}', { name: target.name }) : t('Delegating to another Bot'), state: 'sending' }
+      return say(target ? t('Delegating to {name}', { name: target.name }) : t('Delegating to another Bot'), 'sending')
     }
-    case 'ask_back':
-      return { label: t('Asking a teammate'), state: 'sending' }
-    case 'answer_work':
-      return { label: t('Answering a teammate'), state: 'sending' }
+    case 'ask_back': return say(t('Asking a teammate'), 'sending')
+    case 'answer_work': return say(t('Answering a teammate'), 'sending')
     case 'cancel_work': {
       const target = findBot(arg('target'))
-      return { label: target ? t('Cancelling work for {name}', { name: target.name }) : t('Cancelling delegated work'), state: 'sending' }
+      return say(target ? t('Cancelling work for {name}', { name: target.name }) : t('Cancelling delegated work'), 'sending')
     }
     case 'note_bot': {
       const target = findBot(arg('to'))
-      return { label: target ? t('Leaving a note for {name}', { name: target.name }) : t('Leaving a note'), state: 'sending' }
+      return say(target ? t('Leaving a note for {name}', { name: target.name }) : t('Leaving a note'), 'sending')
     }
     case 'stop_bot': {
       const target = findBot(arg('bot'))
-      return { label: target ? t('Stopping {name}', { name: target.name }) : t('Stopping another Bot'), state: 'sending' }
+      return say(target ? t('Stopping {name}', { name: target.name }) : t('Stopping another Bot'), 'sending')
     }
-    case 'create_bot': return { label: t('Creating {name}', { name: arg('name') ?? t('a Bot') }), state: 'sending' }
+    case 'create_bot': return say(t('Creating {name}', { name: arg('name') ?? t('a Bot') }), 'sending')
     case 'update_bot': {
       const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
-      return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
+      return say(t('Updating {name}', { name: target?.name ?? t('a Bot') }), 'sending')
     }
-    case 'come_back': return { label: t('Setting when to come back'), state: 'working' }
-    case 'list_bots': return { label: t('Checking the team'), state: 'searching' }
-    case 'read_group_chat': return { label: t('Reading {name}', { name: arg('group') ?? t('a group chat') }), state: 'searching' }
-    case 'read_own_chat': return { label: t('Looking back through the chat'), state: 'searching' }
+    case 'come_back': return say(t('Setting when to come back'), 'working')
+    case 'list_bots': return say(t('Checking the team'), 'searching')
+    case 'read_group_chat': return say(t('Reading {name}', { name: arg('group') ?? t('a group chat') }), 'searching')
+    case 'read_own_chat': return say(t('Looking back through the chat'), 'searching')
     case 'bot_remember':
-    case 'remember': return { label: t('Saving to memory'), state: 'working' }
+    case 'remember': return say(t('Saving to memory'), 'working')
     case 'bot_forget':
-    case 'forget': return { label: t('Updating memory'), state: 'working' }
+    case 'forget': return say(t('Updating memory'), 'working')
     case 'bot_recall':
-    case 'recall': return { label: t('Checking memory'), state: 'searching' }
+    case 'recall': return say(t('Checking memory'), 'searching')
     default:
-      if (GROUP_PHRASES[name]) return { label: t(GROUP_PHRASES[name]), state: 'sending' }
+      if (GROUP_PHRASES[name]) return say(t(GROUP_PHRASES[name]), 'sending')
       const phrase = TOOL_PHRASES.find(([pattern]) => pattern.test(name))?.[1]
-      return { label: phrase ? t(phrase) : null, state: toolState(name) }
+      return say(phrase ? t(phrase) : null, toolState(name))
   }
 }
 
