@@ -458,14 +458,16 @@ test('security and contract hardening: literal in-memory ZIP reading, size cap, 
   assert.match(review, /reject the ZIP and ask the user to attach trimmed, extracted JSON or Markdown files instead/)
   assert.match(skill, /never extract a ZIP to disk/i)
 
-  // Group confirmation aligns with TEAM_RULES ask_user contract (listed choices only, omit allowCustom).
-  assert.match(review, /In a group, you may use `ask_user` with listed choices only \(omit `allowCustom` in a group/)
-  assert.doesNotMatch(review, /instead of a card unless the group originated from IM/)
+  // Group confirmation aligns with host ask_user contract: cards only in IM-origin groups (omit allowCustom),
+  // normal message in native groups or if ask_user refuses.
+  assert.match(review, /In an IM-origin group, you may use `ask_user` with listed choices only \(omit `allowCustom`/)
+  assert.match(review, /in other groups \(or if `ask_user` refuses\) and for free-text edits, ask in a normal message instead/)
 
-  // Group privacy: never print personal memory lines or unstored secret names in group chat.
+  // Group privacy: never print personal memory lines or unstored secret names in group chat or final receipt.
   assert.match(skill, /In a group, say only that N secrets were omitted—never print credential names/i)
   assert.match(review, /in a group, report only the count of omitted secrets without naming any credential/i)
   assert.match(review, /In a group, never print personal `scope: "own"` memory lines/)
+  assert.match(write, /In a group receipt, give only reconnect counts, never names or purposes/)
 
   // Group member schedule_list limitation.
   assert.match(review, /`schedule_list` called from a group member session also cannot see `group_schedule_create` schedules/)
@@ -483,7 +485,6 @@ test('security and contract hardening: literal in-memory ZIP reading, size cap, 
 
 test('documented parameter-level host tool contracts match real DS Bot tool schemas and wrappers', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-import-contracts-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1,
     mainBotIds: ['b1'],
@@ -508,7 +509,10 @@ test('documented parameter-level host tool contracts match real DS Bot tool sche
   writeFileSync(join(botMemDir, 'migration.md'), '# migration\n\n- Migrating from ChatGPT [id: m1n2; source: part 1 #3; added: 2026-01-11]\n')
 
   const ctx = fakeContext()
-  t.after(() => ctx.dispose())
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
   const rt = createRuntime(ctx, { home, scheduleAttachWaitMs: 0 })
   await rt.load()
   const toolByName = name => rt.teamTools.find(tool => tool.name === name)
@@ -573,6 +577,14 @@ test('documented parameter-level host tool contracts match real DS Bot tool sche
   assert.match(nonVaultGroup, /Group requests support vault cards only/)
   const vaultGroup = await requestSecret.execute({ name: 'GITHUB_TOKEN', purpose: 'PR access', delivery: 'vault' }, groupExec)
   assert.doesNotMatch(vaultGroup, /GITHUB_TOKEN/, 'group request_secret reply must not echo credential name')
+
+  // 4b. ask_user: native groups (without IM origin) reject question cards even when allowCustom is omitted.
+  const askUser = toolByName('ask_user')
+  const nativeGroupAsk = await askUser.execute({
+    question: 'Import shared group items?',
+    options: [{ label: 'Import shared group items only' }, { label: 'Cancel' }],
+  }, groupExec)
+  assert.match(nativeGroupAsk, /Question cards only work in your own chat/)
 
   // 5. Schedules: group_schedule_create accepts only title/prompt/rrule (no pause/target);
   //    DSH schedule_create has no active/paused flag while schedule_edit exposes action + active;
