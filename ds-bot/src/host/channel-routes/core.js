@@ -30,8 +30,8 @@ export function stateRoutes(rt, ch) {
           ? { liveDelta: true, liveVersions: answer.changedVersions, ...answer.delta }
           : answer.buildAll({ fresh: body.since === undefined })
         const out = omitModels
-          ? { ...ch.view({ omitModels: true }), liveKey: answer.key, ...livePayload }
-          : { ...ch.view(), liveKey: answer.key, ...livePayload }
+          ? { ...ch.view({ omitModels: true }), liveKey: answer.key, ...livePayload, ...(remote ? { remote: true } : {}) }
+          : { ...ch.view(), liveKey: answer.key, ...livePayload, ...(remote ? { remote: true } : {}) }
         return body.avatars === 'ref' ? rt.slimAvatars(out) : out
       },
     },

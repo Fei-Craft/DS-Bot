@@ -4,7 +4,8 @@ import { DEFAULT_MASK } from '../shared/characters.js'
 import { MENTION_ORIGIN } from './text.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, SPRING_POP, spring } from './motion.js'
 import { DSH_NARROW } from './frame-layout.js'
-export { installStyles, installLastStyles, installCompiledStyles } from './style-install.js'
+export { installStyles, installLastStyles } from './style-install.js'
+export { installCompiledStyles } from './style-install-compiled.js'
 
 // The pill opens for "Memory updated" and closes on SPRING_SHAPE; its icon pops on
 // SPRING_POP.
@@ -980,6 +981,14 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-plg-back>svg{width:14px;height:14px}
 .bt-plg-sub-end{margin-left:auto;display:flex;align-items:center;gap:8px}
+.dsb-plug-name-button{border:0;padding:0;background:none;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.dsb-plug-name-button:hover{text-decoration:underline}
+.bt-plg-detail-tabs,.bt-plg-detail-overview{display:flex;flex-direction:column;gap:14px;min-width:0}
+.bt-plg-detail-tabs>.bt-look-seg{align-self:flex-start;max-width:100%;flex-wrap:wrap}
+.bt-plg-review-preview{padding:8px 12px}
+.bt-plg-review-payload{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bt-tag-bg);border-radius:8px;padding:10px;font-size:12px}
+.bt-plg-review-report{display:block;border-top:1px solid var(--bt-line);padding:9px 0;overflow-wrap:anywhere}
+.bt-plg-review-report summary{cursor:pointer}
 .bt-plg-detail-hero{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
 .bt-plg-detail-top{display:flex;align-items:center;gap:14px}
 .bt-plg-detail-top .bt-plg-icon svg{width:26px;height:26px}

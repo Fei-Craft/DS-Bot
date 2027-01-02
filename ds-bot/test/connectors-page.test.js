@@ -1411,3 +1411,21 @@ test('a failed app that was never connected signs in again in place, and an unfi
   await flush()
   assert.deepEqual(calls, [['connectorCancel', 'linear']])
 })
+
+test('ConnectorsPage ExtensionDetail overview shows distinct labels for needs-sign-in, needs-client, and error states', () => {
+  for (const [state, extra, expected] of [
+    ['needs-sign-in', {}, 'Sign in again'],
+    ['needs-client', {}, 'This service needs an app client ID'],
+    ['error', { error: 'OAuth token expired' }, 'OAuth token expired'],
+  ]) {
+    slots.length = 0
+    renderPage({
+      ...pageWith({ id: 'notion', name: 'Notion', category: 'work', mcp: true, state, ...extra }, {}),
+      start: 'notion',
+    })
+    click('Overview')
+    const notes = collect(n => n.type === 'span' && n.props?.className === 'bt-plg-note').map(n => flatten(n).join(''))
+    assert.ok(notes.some(text => text.includes(expected)), `expected overview status "${expected}" for state=${state}, got ${JSON.stringify(notes)}`)
+    assert.ok(!notes.includes('Unavailable'), `overview for state=${state} must not collapse to Unavailable`)
+  }
+})

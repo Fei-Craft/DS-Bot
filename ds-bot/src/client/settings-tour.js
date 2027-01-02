@@ -4,6 +4,7 @@
 // Runs once automatically on first open, replays from About DS Bot, and every
 // Settings page has its own dedicated section guide.
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { settingDestination } from './settings-directory.js'
 import { CloseIcon } from './icons.js'
 import { collectFocusableControls, hasRelevantModalMutation } from './focus-trap.js'
 import { ESCAPE_PRIORITY, acquireInert, releaseInert, settingsOwnsKeyboard } from './overlay-hooks.js'
@@ -98,12 +99,12 @@ const SECTION_TOURS = {
   ],
   general: [
     {
-      target: 'default-model',
-      title: 'Default model',
-      cue: 'Choose the default model, agent preset, and worker routing for new Bots.',
+      target: 'locations',
+      title: 'Locations',
+      cue: 'Set the default team workspace folder and check where local data lives.',
       points: [
-        'Pick any configured cloud model, or reset to follow the engine default.',
-        'Use Worker routing below to set which model or local agent handles delegated work.',
+        'Change the shared default folder used by new Bots and group chats.',
+        'Inspect or relocate your local DS Bot data directory below.',
       ],
     },
     {
@@ -113,15 +114,6 @@ const SECTION_TOURS = {
       points: [
         'Control whether Enter sends messages and whether mid-run messages queue or steer.',
         'Choose between opening full Settings pages or the compact command bar first.',
-      ],
-    },
-    {
-      target: 'locations',
-      title: 'Locations',
-      cue: 'Set the default team workspace folder and check where local data lives.',
-      points: [
-        'Change the shared default folder used by new Bots and group chats.',
-        'Inspect or relocate your local DS Bot data directory below.',
       ],
     },
     {
@@ -195,6 +187,17 @@ const SECTION_TOURS = {
         title: 'Clear filter to view shortcuts',
         cue: 'No editable shortcuts match this filter. Clear the search box to rebind shortcuts.',
       },
+    },
+  ],
+  'model-defaults': [
+    {
+      target: 'default-model',
+      title: 'Default model',
+      cue: 'Choose the default model, agent preset, and worker routing for new Bots.',
+      points: [
+        'Pick any configured cloud model, or reset to follow the engine default.',
+        'Use Worker routing below to set which model or local agent handles delegated work.',
+      ],
     },
   ],
   appearance: [
@@ -774,9 +777,9 @@ export function stepsForTour(mode, { hasProviders = true, hasVoice = false } = {
           'Replay this tour anytime from About DS Bot, or use Guide on any page.',
         ],
       },
-    ]
+    ].map(step => ({ ...step, page: settingDestination(step.target)?.page ?? step.page }))
   }
-  return SECTION_TOURS[mode] ?? []
+  return (SECTION_TOURS[mode] ?? []).map(step => ({ ...step, page: settingDestination(step.target)?.page ?? mode }))
 }
 
 const PAD = 6

@@ -33,6 +33,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
+import { extensionReviewRoutes } from './extension-review.js'
 import { changeWorkerConfig, normalizeWorkerConfig } from './worker-routing.js'
 import { resolvedViewsRoutes } from './resolved-views.js'
 import { LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS, install as installLiveVersions } from './live-versions.js'
@@ -1073,6 +1074,7 @@ export function install(rt) {
   registerChannelRoutes('parts', partsRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
+  registerChannelRoutes('extension-review', extensionReviewRoutes(rt))
   registerChannelRoutes('resolved-views', resolvedViewsRoutes(rt))
   registerChannelRoutes('initiative', initiativeRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))

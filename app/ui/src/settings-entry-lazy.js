@@ -11,6 +11,8 @@ import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 
 export { loadEngineSettingsBridgeChunk }
 
+// Independent per-chunk loaders so a retry after a transient failure busts only the
+// failed chunk and still returns the composed module.
 const loadSettingsChunk = createChunkLoader(
   () => import('../../../ds-bot/src/client/settings-home.js'),
   /\/settings-home(?:-[^/?#]+)?\.js(?:$|[?#])/i,

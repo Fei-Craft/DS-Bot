@@ -13,6 +13,7 @@ export const RIGHT_PANE_TAB_SLOT = 'sidebar.right.pane.tab'
 export const SETTINGS_SECTION_SLOT = 'settings.section'
 export const SETTINGS_SECTION_ICON_SLOT = 'settings.section.icon'
 export const SETTINGS_GENERAL_ITEM_SLOT = 'settings.general.item'
+export const PLUGINS_BUNDLE_CONFIG_SLOT = 'plugins.bundle.config'
 export const SETTINGS_GENERAL_GROUP_ITEM_SLOTS = ['display', 'interaction', 'notifications', 'data', 'updates'].map(k => `settings.general.group.${k}.item`)
 export const SHELL_OVERLAY_SLOT = 'shell.overlay'
 export const SIDEBAR_PANEL_LIST_SLOT = 'sidebar.panellist'
@@ -33,6 +34,7 @@ const HOST_SPECS = [
   [SETTINGS_SECTION_SLOT, ROOT_LIST],
   [SETTINGS_SECTION_ICON_SLOT, Object.freeze({ ...ROOT_LIST, inline: true })],
   [SETTINGS_GENERAL_ITEM_SLOT, ROOT_LIST],
+  [PLUGINS_BUNDLE_CONFIG_SLOT, Object.freeze({ kind: 'keyed', scope: 'root' })],
   ['settings.general.group', ROOT_LIST],
   ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS.map(name => [name, ROOT_LIST]),
   ['settings.notice', Object.freeze({ kind: 'single', scope: 'root' })],
@@ -69,6 +71,12 @@ function installInjection(callback) {
   }
   return dispose
 }
+
+const SETTINGS_SLOTS = new Set([
+  SETTINGS_SECTION_SLOT, SETTINGS_SECTION_ICON_SLOT, SETTINGS_GENERAL_ITEM_SLOT, ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS, PLUGINS_BUNDLE_CONFIG_SLOT,
+])
+const HOST_SLOT_NAMES = new Set(HOST_SPECS.map(([slotName]) => slotName))
+const RESERVED_CHILD_SLOTS = new Set([...HOST_SLOT_NAMES, ...SETTINGS_SLOTS])
 
 const identity = value => value
 const sourceHookCache = new WeakMap()
@@ -222,15 +230,24 @@ export function createSlotRegistry() {
   const snapshots = new Map()
   const listeners = new Map()
   const versions = new Map()
+  const settingsListeners = new Set()
+  let settingsVersion = 0
   let seq = 0
+
+  const isSettingsSlot = name => SETTINGS_SLOTS.has(name)
+    || (!HOST_SLOT_NAMES.has(name)
+      && (bySlot.get(SETTINGS_SECTION_SLOT)?.some(entry => entry.children && Object.hasOwn(entry.children, name)) ?? false))
 
   const notify = (name) => {
     versions.set(name, (versions.get(name) ?? 0) + 1)
     const entries = bySlot.get(name)
     snapshots.set(name, entries && entries.length > 0 ? Object.freeze(entries.slice()) : EMPTY_LIST)
     const group = listeners.get(name)
-    if (!group) return
-    for (const listener of Array.from(group)) listener()
+    if (group) for (const listener of group) listener()
+    if (isSettingsSlot(name)) {
+      settingsVersion += 1
+      for (const listener of settingsListeners) listener()
+    }
   }
 
   const listOf = (name) => {
@@ -243,6 +260,12 @@ export function createSlotRegistry() {
   }
 
   const registry = {
+    isSettingsSlot,
+    subscribeSettings(listener) {
+      settingsListeners.add(listener)
+      return () => { settingsListeners.delete(listener) }
+    },
+    getSettingsVersion: () => settingsVersion,
     spec(name) {
       return specs.get(name)
     },
@@ -252,7 +275,17 @@ export function createSlotRegistry() {
     declare(name, spec) {
       if (specs.has(name)) throw new Error(`Slot "${name}" is already declared`)
       specs.set(name, spec)
-      const update = () => { for (const sync of [...(injections.get(name) ?? [])]) sync() }
+      // Isolate every subscriber so one throwing third-party inject or cleanup
+      // never tears down the shared slot or leaks sibling plugins' subscriptions.
+      const update = () => {
+        for (const sync of [...(injections.get(name) ?? [])]) {
+          try {
+            sync()
+          } catch (error) {
+            console.error(`ds-bot: slot "${name}" injection update failed`, error)
+          }
+        }
+      }
       let active = true
       const undeclare = () => {
         if (!active) return
@@ -260,10 +293,7 @@ export function createSlotRegistry() {
         specs.delete(name)
         update()
       }
-      try { update() } catch (error) {
-        undeclare()
-        throw error
-      }
+      update()
       return undeclare
     },
     inject(name, callback) {
@@ -323,13 +353,12 @@ export function createSlotRegistry() {
         else if (isObservableSource(store) || store.actions) storeHandle = store
       }
       const childDisposers = []
+      let declaredChildren
       if (children && typeof children === 'object' && !Array.isArray(children)) {
         for (const [childName, childSpec] of Object.entries(children)) {
-          if (!specs.has(childName) && childSpec && typeof childSpec === 'object') {
-            try {
-              childDisposers.push(registry.declare(childName, childSpec))
-            } catch { /* ignore concurrent declaration */ }
-          }
+          if (childName === name || RESERVED_CHILD_SLOTS.has(childName) || !childSpec || typeof childSpec !== 'object') continue
+          declaredChildren ??= {}
+          declaredChildren[childName] = childSpec
         }
       }
       const entry = {
@@ -339,7 +368,7 @@ export function createSlotRegistry() {
         order: ++seq,
         options,
         locale: typeof locale === 'string' && locale !== '' ? locale : undefined,
-        children: children && typeof children === 'object' ? children : undefined,
+        children: declaredChildren,
         store: storeHandle,
         select: typeof select === 'function' ? select : undefined,
         inject,
@@ -349,26 +378,40 @@ export function createSlotRegistry() {
         onRetry,
         component,
       }
+      // Index the parent entry before declaring child slots so `isSettingsSlot(childName)`
+      // is already true when pre-registered injections execute synchronously.
       const entries = listOf(name)
       entries.push(entry)
       entries.sort((a, b) => (a.priority - b.priority)
         || ((specs.get(name)?.kind === 'list') ? ((a.options.order ?? 0) - (b.options.order ?? 0)) : 0)
         || (a.order - b.order))
-      notify(name)
       let disposed = false
-      return () => {
+      const dispose = () => {
         if (disposed) return
         disposed = true
+        const current = bySlot.get(name)
+        if (current) {
+          const at = current.indexOf(entry)
+          if (at >= 0) current.splice(at, 1)
+        }
         while (childDisposers.length > 0) {
           try { childDisposers.pop()() } catch { /* ignore child undeclare failure */ }
         }
         try { storeHandle?.dispose?.() } catch { /* ignore store dispose failure */ }
-        const current = bySlot.get(name)
-        if (!current) return
-        const at = current.indexOf(entry)
-        if (at >= 0) current.splice(at, 1)
-        notify(name)
+        if (current) notify(name)
       }
+      try {
+        if (declaredChildren) {
+          for (const [childName, childSpec] of Object.entries(declaredChildren)) {
+            if (!specs.has(childName)) childDisposers.push(registry.declare(childName, childSpec))
+          }
+        }
+        notify(name)
+      } catch (error) {
+        try { dispose() } catch { /* preserve original registration failure */ }
+        throw error
+      }
+      return dispose
     },
     list(name) {
       return snapshots.get(name) ?? EMPTY_LIST
@@ -532,30 +575,21 @@ export function SlotOutlet({ registry = slots, name, slotKey, resetKey, props, f
   }, typeof fallback === 'function' ? h(SlotFallback, { render: fallback }) : fallback)
 }
 
-function makeChildRenderSlot(registry) {
+function makeChildRenderSlot(registry, wrapChild) {
   return function renderChildSlot(childName, childOwner = {}, opts = {}) {
     const spec = registry.spec?.(childName)
+    const list = registry.list(childName)
+    const render = (entry) => {
+      const view = h(SlotEntryView, { name: childName, entry, owner: childOwner, registry })
+      return wrapChild?.(childName, entry, view) ?? h(Fragment, { key: entry.order }, view)
+    }
     if (opts.only !== undefined || opts.entryKey !== undefined) {
       const targetId = opts.only ?? opts.entryKey
-      const list = registry.list(childName)
       const match = list.find(item => (opts.only !== undefined ? item.id === targetId : item.key === targetId))
-      if (!match) return opts.fallback ?? null
-      return h(SlotEntryView, { name: childName, entry: match, owner: childOwner, registry })
+      return match ? render(match) : (opts.fallback ?? null)
     }
-    if (spec?.kind === 'single') {
-      const match = registry.list(childName)[0]
-      if (!match) return opts.fallback ?? null
-      return h(SlotEntryView, { name: childName, entry: match, owner: childOwner, registry })
-    }
-    const list = registry.list(childName)
-    if (list.length === 0) return opts.fallback ?? null
-    return list.map((item, idx) => h(SlotEntryView, {
-      key: item.id ?? item.key ?? idx,
-      name: childName,
-      entry: item,
-      owner: childOwner,
-      registry,
-    }))
+    if (spec?.kind === 'single') return list.length ? render(list[0]) : (opts.fallback ?? null)
+    return list.length ? list.map(render) : (opts.fallback ?? null)
   }
 }
 
@@ -567,7 +601,7 @@ const BASE_STANDARD_PROPS = {
   useResource: useDefaultResource,
 }
 
-export function SlotComponent({ entry, owner, registry = slots, children }) {
+export function SlotComponent({ entry, owner, registry = slots, children, wrapChild }) {
   const boundT = useEntryLocale(entry.locale)
   const rawInjected = typeof entry.inject === 'function'
     ? entry.inject(owner?.sessionId)
@@ -579,7 +613,7 @@ export function SlotComponent({ entry, owner, registry = slots, children }) {
       ...(entry.store.actions ? { actions: entry.store.actions } : {}),
     }
     : undefined
-  const childProps = entry.children ? { renderSlot: makeChildRenderSlot(registry) } : undefined
+  const childProps = entry.children ? { renderSlot: makeChildRenderSlot(registry, wrapChild) } : undefined
   const merged = {
     ...BASE_STANDARD_PROPS,
     useDocumentPortal: makeDocumentPortalHook(entry.pluginId),

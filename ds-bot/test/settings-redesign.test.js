@@ -12,7 +12,7 @@ const bundleCache = new Map()
 // bundles `settings-tour.js` and `settings-part.js`), so the heavy settings graph builds
 // once while each test still evaluates the immutable JS string in a fresh module scope.
 const SETTINGS_BUNDLE_ENTRY = [
-  "export { GeneralPage, SettingsPages as SettingsDialog } from './src/client/settings.js'",
+  "export { GeneralPage, ModelDefaultsPage, SettingsPages as SettingsDialog } from './src/client/settings.js'",
   "export { searchHits } from './src/client/settings-palette.js'",
   "export { SettingsTour, TOUR_SEEN_KEY, computeCardLayout, hasSectionTour, measureSpotlightElement, placeCard, stepsForTour } from './src/client/settings-tour.js'",
 ].join('\n')
@@ -245,10 +245,11 @@ test('General settings use the effective review state and protect unavailable or
     new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
       id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
     ))
-    const { GeneralPage, searchHits } = mod.exports
+    const { GeneralPage, ModelDefaultsPage, searchHits } = mod.exports
     const saves = []
     const actions = { folders: async () => null, setPrefs: patch => saves.push(patch) }
     const render = roster => harness.render(harness.React.createElement(GeneralPage, { roster, actions, run: result => result, openAdvanced: 1 }))
+    const renderModels = roster => harness.render(harness.React.createElement(ModelDefaultsPage, { roster, actions, run: result => result }))
     const switchOf = tree => findAll(tree, n => n.props.role === 'switch' && n.props['aria-label'] === 'Automatic memory review')[0]
     const learningSwitchOf = tree => findAll(tree, n => n.props.role === 'switch' && n.props['aria-label'] === 'Automatic skill & AGENTS.md suggestions')[0]
     const modelOf = tree => findAll(tree, n => n.type === 'button' && n.props['aria-label']?.startsWith('Automatic memory review model:'))[0]
@@ -257,14 +258,12 @@ test('General settings use the effective review state and protect unavailable or
     let tree = render(roster)
     assert.equal(switchOf(tree).props['aria-checked'], true)
     assert.equal(learningSwitchOf(tree).props['aria-checked'], true)
-    assert.equal(modelOf(tree).props['aria-label'], 'Automatic memory review model: Use Bot model')
-    assert.match(textOf(tree), /sends conversation excerpts and relevant saved memory entries/)
+    assert.equal(modelOf(tree), undefined, 'model editor has a single owner')
     switchOf(tree).props.onClick()
     learningSwitchOf(tree).props.onClick()
     tree = render({ ...roster, memoryReview: false, learningEnabled: false, prefs: { ...roster.prefs, memoryReviewModel: roster.defaultModel } })
     assert.equal(switchOf(tree).props['aria-checked'], false)
     assert.equal(learningSwitchOf(tree).props['aria-checked'], false)
-    assert.equal(modelOf(tree).props['aria-label'], 'Automatic memory review model: DeepSeek Chat')
     switchOf(tree).props.onClick()
     learningSwitchOf(tree).props.onClick()
     assert.deepEqual(saves, [{ memoryReview: false }, { learning: false }, { memoryReview: true }, { learning: true }])
@@ -274,7 +273,6 @@ test('General settings use the effective review state and protect unavailable or
     tree = render({ ...roster, readOnly: 'Profile is read-only' })
     assert.equal(switchOf(tree).props.disabled, true)
     assert.equal(learningSwitchOf(tree).props.disabled, true)
-    assert.equal(modelOf(tree).props.disabled, true)
     for (const memoryReviewAvailable of [false, undefined]) {
       const unavailable = { ...roster, memoryReviewAvailable }
       tree = render(unavailable)
@@ -288,6 +286,15 @@ test('General settings use the effective review state and protect unavailable or
       assert.equal(learningSwitchOf(tree), undefined)
       assert.ok(!searchHits('AGENTS.md suggestions', { roster: unavailable }).some(hit => hit.id === 'learning'))
     }
+    harness.unmount()
+    tree = renderModels(roster)
+    assert.equal(modelOf(tree).props['aria-label'], 'Automatic memory review model: Use Bot model')
+    assert.match(textOf(tree), /sends conversation excerpts and relevant saved memory entries/)
+    tree = renderModels({ ...roster, readOnly: 'Profile is read-only', prefs: { ...roster.prefs, memoryReviewModel: roster.defaultModel } })
+    assert.equal(modelOf(tree).props['aria-label'], 'Automatic memory review model: DeepSeek Chat')
+    assert.equal(modelOf(tree).props.disabled, true)
+    assert.equal(modelOf(renderModels({ ...roster, memoryReviewAvailable: false })), undefined)
+    assert.ok(searchHits('automatic memory review model', { roster }).some(hit => hit.page === 'model-defaults' && hit.settingId === 'memory-review-model'))
     harness.unmount()
   })
 })
@@ -553,17 +560,18 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     // rendering all parts inside the shared scrolling page with clean separators and zero duplicate headings.
     const models = renderPage('models')
     const anchorsOf = tree => findAll(tree, n => n.type === 'nav' && n.props?.className === 'bt-settings-anchors')[0]
-    assert.deepEqual(findAll(anchorsOf(models), n => n.type === 'button').map(textOf), ['Providers', 'Local agents', 'Bot models', 'DeepSeek services'])
-    assert.deepEqual(findAll(models, n => n.props?.className === 'bt-set-part').map(n => n.props['data-part']), ['models', 'local-agents', 'bot-models', 'deepseek-services'])
+    assert.deepEqual(findAll(anchorsOf(models), n => n.type === 'button').map(textOf), ['Providers', 'Defaults and uses', 'Local agents', 'Bot models', 'DeepSeek services'])
+    assert.deepEqual(findAll(models, n => n.props?.className === 'bt-set-part').map(n => n.props['data-part']), ['models', 'model-defaults', 'local-agents', 'bot-models', 'deepseek-services'])
     // Keyboard navigation on the anchor bar jumps smoothly between parts.
     opened.length = 0
     anchorsOf(models).props.onKeyDown({ key: 'ArrowRight', preventDefault() {} })
-    assert.deepEqual(opened, [['local-agents', null]])
+    assert.deepEqual(opened, [['model-defaults', null]])
     anchorsOf(models).props.onKeyDown({ key: 'End', preventDefault() {} })
     assert.deepEqual(opened.at(-1), ['deepseek-services', null])
 
     const routes = [
       ['models', 'Models', 'Providers'],
+      ['model-defaults', 'Models', 'Defaults and uses'],
       ['local-agents', 'Models', 'Local agents'],
       ['bot-models', 'Models', 'Bot models'],
       ['deepseek-services', 'Models', 'DeepSeek services'],
@@ -851,7 +859,7 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
     tourLayer = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
     assert.ok(tourLayer)
     assert.equal(tourLayer.props['data-tour-mode'], 'general')
-    assert.equal(tourLayer.props['data-tour-step'], 'default-model')
+    assert.equal(tourLayer.props['data-tour-step'], 'locations')
 
     // About page exposes Settings guide replay row that starts the full walkthrough again.
     harness.unmount()
@@ -983,7 +991,7 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
     for (const match of allClientSource.matchAll(/(?:['"]data-tour['"]\s*:\s*|data-tour=|tour\s*:\s*(?:[^,\n?]*\?\s*)?)(['"])([a-z0-9-]+)\1/g)) {
       declaredTargets.add(match[2])
     }
-    const modes = ['full', 'overview', 'account', 'general', 'voice', 'shortcuts', 'appearance', 'models', 'bot-models', 'local-agents', 'deepseek-services', 'bots', 'groups', 'schedules', 'plugins', 'connectors', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'about', 'privacy', 'feedback']
+    const modes = ['full', 'overview', 'account', 'general', 'model-defaults', 'voice', 'shortcuts', 'appearance', 'models', 'bot-models', 'local-agents', 'deepseek-services', 'bots', 'groups', 'schedules', 'plugins', 'connectors', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'about', 'privacy', 'feedback']
     for (const mode of modes) {
       if (mode !== 'full') assert.equal(hasSectionTour(mode), true, `section tour must exist for "${mode}"`)
       const modeSteps = stepsForTour(mode, { hasProviders: true, hasVoice: true })
@@ -1064,7 +1072,7 @@ test('SettingsTour replays from step 0 without unmounting, ends when the input i
     const guideBtn = () => findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger'))[0]
     guideBtn().props.onClick()
     tree = draw()
-    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'default-model')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'locations')
     findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-send bt-soft-sm')[0].props.onClick()
     tree = draw()
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'general-basics')
@@ -1073,7 +1081,7 @@ test('SettingsTour replays from step 0 without unmounting, ends when the input i
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0)
     guideBtn().props.onClick()
     tree = draw()
-    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'default-model', 'replaying dismissed section guide must start at step 0')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'locations', 'replaying dismissed section guide must start at step 0')
 
     // Replay full guide from About without unmounting: advance to Models, skip, start again → must start at step 0 (search).
     currentPage = 'about'
@@ -1172,7 +1180,7 @@ test('SettingsTour scrolls off-screen targets into view before clipping, tracks 
       }
       const dialogEl = {
         getBoundingClientRect: () => ({ left: 0, top: 0, right: 1100, bottom: 780, width: 1100, height: 780 }),
-        querySelector: sel => (mounted && sel === '[data-tour="default-model"]' ? targetEl : null),
+        querySelector: sel => (mounted && sel === '[data-tour="locations"]' ? targetEl : null),
         addEventListener() {},
         removeEventListener() {},
       }
@@ -1204,7 +1212,7 @@ test('SettingsTour scrolls off-screen targets into view before clipping, tracks 
 
       // Clip check: a tall target extending above scrollBox.top (80) clips at clipTop + 2 (82).
       targetTop = 40
-      const clipped = measureSpotlight(dialogEl, 'default-model')
+      const clipped = measureSpotlight(dialogEl, 'locations')
       assert.equal(clipped.top, 82)
 
       // ArrowRight with Ctrl/Meta, inside an INPUT, or inside an interactive widget/menu must NOT advance step; plain ArrowRight DOES advance.
@@ -1212,7 +1220,7 @@ test('SettingsTour scrolls off-screen targets into view before clipping, tracks 
       for (const fn of Array.from(listeners)) fn({ key: 'ArrowRight', target: { tagName: 'INPUT' }, preventDefault() {} })
       for (const fn of Array.from(listeners)) fn({ key: 'ArrowRight', target: { tagName: 'BUTTON', closest: sel => (sel.includes('[role="menu"]') ? {} : null) }, preventDefault() {} })
       tree = renderTour()
-      assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'default-model')
+      assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'locations')
 
       for (const fn of Array.from(listeners)) fn({ key: 'ArrowRight', preventDefault() {} })
       tree = renderTour()
@@ -2530,7 +2538,8 @@ test('readOnly roster disables mutating controls across all Settings pages while
       // General: switches, number inputs, Reset disabled.
       const gen = await open('general')
       assert.equal(findAll(gen.tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Enter sends message')[0]?.props?.disabled, true)
-      assert.equal(findAll(gen.tree, n => n.type === 'button' && textOf(n) === 'Reset')[0]?.props?.disabled, true)
+      const modelDefaults = await open('model-defaults')
+      assert.equal(findAll(modelDefaults.tree, n => n.type === 'button' && textOf(n) === 'Reset')[0]?.props?.disabled, true)
 
       // Appearance: theme cards, swatches, color/range/file inputs, textarea, switches, Restore all disabled; Export & mode inspection stay enabled.
       const app = await open('appearance')
@@ -2923,6 +2932,23 @@ test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow,
   })
 })
 
+test('a DSH section receives each jump token when reopening the same row', async () => {
+  const code = await loadBundle("export { settingsRoutePage } from './src/client/settings-part.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, dep => (
+    dep === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : dep === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const calls = []
+  const route = { section: { id: 'fixture' }, sub: 'dsh-row-fixture' }
+  const dsh = { renderSlot: (name, props, options) => calls.push([name, options.only, props.subTarget, props.jump]) }
+  for (const jump of [1, 2]) mod.exports.settingsRoutePage(route, { dsh, jump })
+  assert.deepEqual(calls, [
+    ['settings.section', 'fixture', 'dsh-row-fixture', 1],
+    ['settings.section', 'fixture', 'dsh-row-fixture', 2],
+  ])
+})
+
 test('SettingsDialog opens connector detail as a clean depth-1 subpage without sibling sections', async () => {
   const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
@@ -3022,4 +3048,133 @@ test('SettingsDialog opens connector detail as a clean depth-1 subpage without s
 test('the look shared by settings pages leaves the Usage page as it is', async () => {
   const { SETTINGS_LOOK_CSS } = await import('../src/client/settings-look.js')
   assert.doesNotMatch(SETTINGS_LOOK_CSS, /\.bt-us[-\s{.>]/)
+})
+
+test('extensionSettingsRoute preserves explicit dsh destinations colliding with native PAGES', async () => {
+  const code = await loadBundle("export { extensionSettingsRoute, settingsRoute } from './src/client/settings-part.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { extensionSettingsRoute, settingsRoute } = mod.exports
+  const dest = extensionSettingsRoute({ page: 'dsh', id: 'shortcuts:dsh-row-1', anchor: 'dsh-row-1' })
+  assert.deepEqual(dest, { page: 'dsh', id: 'shortcuts:dsh-row-1', anchor: 'dsh-row-1' })
+  const dsh = { sections: [{ id: 'shortcuts', label: 'Plugin Shortcuts' }] }
+  const routed = settingsRoute({ page: dest.page, id: dest.id, roster: baseRoster, actions: {}, dsh })
+  assert.equal(routed.shown, 'dsh')
+  assert.equal(routed.section?.id, 'shortcuts')
+  assert.equal(routed.sub, 'dsh-row-1')
+  assert.deepEqual(extensionSettingsRoute({ page: 'shortcuts' }), { page: 'shortcuts', id: null, anchor: undefined })
+
+  // Colon-containing third-party section IDs and their `:dsh-row-...` anchors route without falling back to Overview.
+  const colonDsh = { sections: [{ id: 'ns:panel', label: 'Namespaced Panel' }] }
+  const colonSection = settingsRoute({ page: 'dsh', id: 'ns:panel', roster: baseRoster, actions: {}, dsh: colonDsh })
+  assert.equal(colonSection.shown, 'dsh')
+  assert.equal(colonSection.section?.id, 'ns:panel')
+  assert.equal(colonSection.sub, undefined)
+  const colonRow = settingsRoute({ page: 'dsh', id: 'ns:panel:dsh-row-%5B%22ns%3Apanel%22%5D', roster: baseRoster, actions: {}, dsh: colonDsh })
+  assert.equal(colonRow.shown, 'dsh')
+  assert.equal(colonRow.section?.id, 'ns:panel')
+  assert.equal(colonRow.sub, 'dsh-row-%5B%22ns%3Apanel%22%5D')
+})
+
+test('ModelDefaultsPage does not pass local-agent defaultBotModel into API-only Approval model menu', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { ModelDefaultsPage } = mod.exports
+    const roster = {
+      ...baseRoster,
+      defaultModel: 'deepseek/deepseek-chat',
+      prefs: { ...baseRoster.prefs, defaultBotModel: 'local-claude-code/sonnet', approvalModel: undefined },
+    }
+    const tree = harness.render(harness.React.createElement(ModelDefaultsPage, { roster, actions: { setPrefs: () => {} }, run: r => r }))
+    const approvalRow = findAll(tree, n => n.props?.['data-setting'] === 'approval-model')[0]
+    assert.ok(approvalRow, 'approval-model row rendered')
+    const approvalBtn = findAll(approvalRow, n => n.type === 'button')[0]
+    assert.ok(approvalBtn, 'Approval model button rendered')
+    assert.doesNotMatch(textOf(approvalBtn), /local-claude-code/, 'local-agent defaultBotModel must not leak into API-only Approval model picker')
+    assert.doesNotMatch(String(approvalBtn.props['aria-label'] ?? ''), /local-claude-code/)
+    assert.match(textOf(approvalBtn), /DeepSeek Chat/)
+    harness.unmount()
+  })
+})
+
+test('ExtensionReview shows stale-preview notice and collapses outdated payload after a failed run', async () => {
+  const code = await loadBundle("export { ExtensionReview } from './src/client/extension-detail.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { ExtensionReview } = mod.exports
+  const request = async (endpoint) => {
+    if (endpoint === 'extension-review-preview') {
+      return {
+        fingerprint: 'fp-1',
+        model: 'deepseek/deepseek-chat',
+        payload: '{"facts":[]}',
+        system: 'review instructions',
+        limits: [],
+        history: [],
+      }
+    }
+    if (endpoint === 'extension-review-run') throw new Error('The extension facts or review model changed.')
+    throw new Error(`unexpected ${endpoint}`)
+  }
+  const draw = () => harness.render(harness.React.createElement(ExtensionReview, {
+    target: { kind: 'bundle', id: 'sample-pkg' }, readOnly: false, request,
+  }))
+  let tree = draw()
+  const previewBtn = findAll(tree, n => n.type === 'button' && textOf(n).includes('Preview data and history'))[0]
+  await previewBtn.props.onClick()
+  tree = draw()
+  const runBtn = findAll(tree, n => n.type === 'button' && textOf(n).includes('Send data and run review'))[0]
+  assert.equal(runBtn.props.disabled, false)
+  await runBtn.props.onClick()
+  tree = draw()
+  const txt = textOf(tree)
+  assert.match(txt, /Preview is out of date\. Refresh preview and history before sending\./)
+  assert.match(txt, /Previous preview \(out of date\)/)
+  const runAfter = findAll(tree, n => n.type === 'button' && textOf(n).includes('Send data and run review'))[0]
+  assert.equal(runAfter.props.disabled, true)
+  harness.unmount()
+})
+
+test('ExtensionReview hides preview action in paired remote browsers', async () => {
+  const code = await loadBundle("export { ExtensionReview } from './src/client/extension-detail.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { ExtensionReview } = mod.exports
+
+  // Remote paired client (host-signaled remote=true) must not render an active preview trigger,
+  // while a LAN or Docker Web host (non-loopback hostname without remote=true) keeps preview enabled.
+  const remoteTree = harness.render(harness.React.createElement(ExtensionReview, {
+    target: { kind: 'mcp', id: 'notion' }, readOnly: false, remote: true, request: async () => { throw new Error('must not run') },
+  }))
+  assert.match(textOf(remoteTree), /AI review is available only for installed extensions on this computer\./)
+  assert.equal(findAll(remoteTree, n => n.type === 'button' && textOf(n).includes('Preview data and history')).length, 0)
+  harness.unmount()
+
+  const prevWindow = globalThis.window
+  globalThis.window = { location: { protocol: 'https:', hostname: 'dsbot.lan.example' } }
+  try {
+    const h2 = makeStatefulReact()
+    const lanHost = h2.render(h2.React.createElement(ExtensionReview, {
+      target: { kind: 'mcp', id: 'notion' }, readOnly: false, request: async () => { throw new Error('must not run') },
+    }))
+    assert.equal(findAll(lanHost, n => n.type === 'button' && textOf(n).includes('Preview data and history')).length, 1)
+    h2.unmount()
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  }
 })

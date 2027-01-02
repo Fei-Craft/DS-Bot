@@ -7,6 +7,8 @@ import * as ReactDom from 'react-dom'
 import * as ReactDomClient from 'react-dom/client'
 import * as Cordis from '@deepseek-ai/cordis'
 import * as DshClientStore from './dsh-client-store-compat.js'
+import * as DshClientUiSlots from '@deepseek-ai/dsh-client-ui-slots'
+import { DEFAULT_FONT_PREFERENCES } from './dsh-font-preferences.js'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { getAppLocale } from './locale.js'
 import { bustImportUrl } from './import-url.js'
@@ -308,7 +310,7 @@ export function createDshRemote(rpc) {
         : (Array.isArray(contribution?.descriptors) ? contribution.descriptors : [])
       const mounted = []
       for (const desc of descriptors) {
-        if (!desc?.namespace || !desc?.method) continue
+        if (!desc?.namespace || !desc?.method || desc.mode === 'stream') continue
         const ns = getNamespaceProxy(desc.namespace)
         const fn = (payload, options) => invoke(
           desc.namespace,
@@ -319,11 +321,15 @@ export function createDshRemote(rpc) {
         ns[desc.method] = fn
         mounted.push([ns, desc.method, fn])
       }
-      return () => {
+      const dispose = () => {
         for (const [ns, method, fn] of mounted) {
           if (ns[method] === fn) delete ns[method]
         }
       }
+      // DSH-generated contribution mounts are async. Older DS Bot manifests
+      // only passed descriptor arrays, which keep their synchronous disposer.
+      // The current transport is request/response only, not a DSH stream.
+      return Array.isArray(contribution) ? dispose : Promise.resolve(dispose)
     },
   }
 
@@ -947,6 +953,130 @@ export function createDshClientLoader({
     removeOwnedPluginStyles(normalized)
   }
 
+  // The shared settings page and its rows have independent lifetimes. Real DSH
+  // plugins use root.get/provide to share a settings page without making any
+  // business plugin its owner. Keep that state per window runtime, not per
+  // package or per activation.
+  const runtimeRoots = new WeakMap()
+  const rootFor = (runtime, registry) => {
+    const key = runtime ?? registry
+    const cacheable = key !== null && (typeof key === 'object' || typeof key === 'function')
+    const existing = cacheable ? runtimeRoots.get(key) : null
+    if (existing) return existing
+    const rootSlots = Object.freeze({
+      register(spec, component) {
+        const name = typeof spec === 'string' ? spec : spec?.name
+        if (!registry?.isSettingsSlot?.(name)) throw new TypeError('Root slot registration is limited to settings')
+        if (typeof spec === 'string') return registry.register(spec, component)
+        // Root-owned infrastructure is deliberately not attributed to the
+        // first plugin to retain it. Child rows use their plugin-owned seats.
+        return registry.register({ ...spec, pluginId: undefined, runtime: undefined, onRetry: undefined }, component)
+      },
+      inject(name, callback) {
+        if (registry?.isSettingsSlot?.(name)) return registry.inject(name, callback)
+        if (typeof name !== 'string' || name === '' || typeof registry?.subscribeSettings !== 'function') return () => {}
+        // Dynamic settings child slots belong to their parent section, which may mount
+        // after this injection. Ownership re-checks on settings notifications run after
+        // the parent entry is indexed, then `registry.inject` tracks child declaration.
+        let active = false
+        let disposed = false
+        let stop = null
+        const sync = () => {
+          if (disposed) return
+          if (registry.isSettingsSlot(name)) {
+            if (active) return
+            active = true
+            try {
+              stop = registry.inject(name, () => (disposed || !registry.isSettingsSlot(name) ? undefined : callback()))
+            } catch (error) {
+              active = false
+              stop = null
+              console.error(`ds-bot: deferred settings injection for "${name}" failed`, error)
+            }
+          } else if (active) {
+            active = false
+            const off = stop
+            stop = null
+            off?.()
+          }
+        }
+        const unsubscribe = registry.subscribeSettings(sync)
+        sync()
+        return () => {
+          disposed = true
+          unsubscribe()
+          active = false
+          const off = stop
+          stop = null
+          off?.()
+        }
+      },
+    })
+    const rpc = createDshConnectionRpc(fetchImpl)
+    const services = new Map([
+      ['slots', rootSlots],
+      ['locale', getAppLocale()],
+      ['connection', Object.freeze({ rpc, state: createStaticObservable('connected'), on: () => () => {} })],
+      ['remote', createDshRemote(rpc)],
+    ])
+    const providers = new Map()
+    const root = {
+      slots: rootSlots,
+      get root() { return root },
+      get locale() { return services.get('locale') },
+      get remote() { return services.get('remote') },
+      get connection() { return services.get('connection') },
+      get: name => services.get(name),
+      provide(name, value) {
+        if (['slots', 'locale', 'remote', 'connection'].includes(name)) throw new TypeError('Cannot replace a built-in root service')
+        const token = { value }
+        const stack = providers.get(name) ?? []
+        if (!stack.length) providers.set(name, stack)
+        stack.push(token)
+        services.set(name, value)
+        return () => {
+          const at = stack.indexOf(token)
+          if (at < 0) return
+          stack.splice(at, 1)
+          if (at !== stack.length) return
+          if (stack.length) services.set(name, stack.at(-1).value)
+          else {
+            providers.delete(name)
+            services.delete(name)
+          }
+        }
+      },
+      inject(dependencies, callback) {
+        const fn = typeof dependencies === 'function' ? dependencies : callback
+        const required = typeof dependencies === 'function' ? [] : requiredInjectNames(dependencies)
+        if (typeof fn !== 'function' || required.includes('configForms') || required.some(name => !services.has(name))) {
+          return { dispose() {} }
+        }
+        const cleanups = []
+        const dispose = () => Promise.allSettled(cleanups.splice(0).reverse().map(cleanup => Promise.resolve().then(cleanup)))
+        const scope = Object.create(root, {
+          effect: { value(setup) {
+            const cleanup = setup()
+            if (typeof cleanup === 'function') cleanups.push(cleanup)
+            return cleanup
+          } },
+        })
+        try {
+          const result = fn(scope)
+          if (typeof result === 'function') cleanups.push(result)
+          else if (typeof result?.dispose === 'function') cleanups.push(() => result.dispose())
+        } catch (error) {
+          void dispose()
+          throw error
+        }
+        return { dispose }
+      },
+    }
+    Object.freeze(root)
+    if (cacheable) runtimeRoots.set(key, root)
+    return root
+  }
+
   const createDshContext = (ctx, runtime, ownerId) => {
     const rpc = createDshConnectionRpc(fetchImpl)
     const connectionState = createStaticObservable('connected')
@@ -957,6 +1087,21 @@ export function createDshClientLoader({
     }
     const remote = createDshRemote(rpc)
     const themeBridge = createThemeBridge()
+    const resolveFontPreferences = () => ctx.get?.('settings.fontPreferences') ?? runtime?.get?.('settings.fontPreferences')
+    const theme = Object.freeze({
+      ...themeBridge.service,
+      getTheme: () => resolveFontPreferences()?.getTheme?.() ?? DEFAULT_FONT_PREFERENCES,
+      setFontSize: (role, px) => {
+        const prefs = resolveFontPreferences()
+        if (typeof prefs?.setFontSize !== 'function') throw new Error('Desktop font preferences are unavailable')
+        return prefs.setFontSize(role, px)
+      },
+      setFontFamily: (role, value) => {
+        const prefs = resolveFontPreferences()
+        if (typeof prefs?.setFontFamily !== 'function') throw new Error('Desktop font preferences are unavailable')
+        return prefs.setFontFamily(role, value)
+      },
+    })
     ctx.effect(() => () => themeBridge.dispose())
 
     const locale = getAppLocale()
@@ -988,7 +1133,7 @@ export function createDshClientLoader({
       ['locale', locale],
       ['connection', connection],
       ['remote', remote],
-      ['theme', themeBridge.service],
+      ['theme', theme],
       ['uiResponsive', uiResponsive],
       ['resources', resources],
     ])
@@ -1044,11 +1189,12 @@ export function createDshClientLoader({
 
     const dshCtx = {
       id: ctx.id,
+      root: rootFor(runtime, runtime?.slots ?? ctx.slots),
       slots: ctx.slots,
       locale,
       connection,
       remote,
-      theme: themeBridge.service,
+      theme,
       uiResponsive,
       resources,
       get layout() { return resolveLayout() },
@@ -1134,6 +1280,27 @@ export function createDshClientLoader({
       },
     }
 
+    ctx.effect(() => {
+      let current = null
+      let unsubscribe = null
+      const sync = () => {
+        const next = resolveFontPreferences() ?? null
+        if (next === current) return
+        unsubscribe?.()
+        unsubscribe = null
+        current = next
+        if (typeof current?.subscribe === 'function') {
+          unsubscribe = current.subscribe(snapshot => dshCtx.emit('theme/change', snapshot))
+          if (typeof current.getTheme === 'function') dshCtx.emit('theme/change', current.getTheme())
+        }
+      }
+      sync()
+      const offRuntime = typeof runtime?.subscribe === 'function' ? runtime.subscribe(sync) : null
+      return () => {
+        offRuntime?.()
+        unsubscribe?.()
+      }
+    })
     return dshCtx
   }
 
@@ -1206,10 +1373,24 @@ export function createDshClientLoader({
   }
 }
 
-// Desktop has no owner-scoped form service. Only Cordis service declarations
-// require it; dsh.client.inject lists package dependencies, even for optional users.
+// Normalize Cordis inject declarations (string[], { required, optional }, or
+// { [service]: config | { required } }) into required service names only.
+function requiredInjectNames(deps) {
+  if (!deps || typeof deps !== 'object') return []
+  if (Array.isArray(deps)) return deps.filter(name => typeof name === 'string' && name !== '')
+  if (Array.isArray(deps.required) || Array.isArray(deps.optional)) {
+    return Array.isArray(deps.required) ? deps.required.filter(name => typeof name === 'string' && name !== '') : []
+  }
+  const resolved = Cordis.Inject.resolve(deps)
+  return Object.entries(resolved)
+    .filter(([, entry]) => entry !== false && !(entry && typeof entry === 'object' && entry.required === false))
+    .map(([name]) => name)
+}
+
+// Desktop has no owner-scoped form service. Only required Cordis service declarations
+// reject a plugin; optional declarations and dsh.client.inject package lists are allowed.
 function requiresConfigForms(deps) {
-  return deps != null && typeof deps === 'object' && Object.hasOwn(Cordis.Inject.resolve(deps), 'configForms')
+  return requiredInjectNames(deps).includes('configForms')
 }
 
 function resolveClientPlugin(mod) {

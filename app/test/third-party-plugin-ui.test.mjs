@@ -19,6 +19,7 @@ const appRequire = createRequire(import.meta.url)
 const entryCode = `
   import * as React from 'react'
   export { React }
+  export { createRoot } from 'react-dom/client'
   export { renderToStaticMarkup } from 'react-dom/server'
   export { createPluginRuntime, setExternalServicePreparer } from './ui/src/plugin-runtime.js'
   export {
@@ -40,7 +41,10 @@ const entryCode = `
     slots as defaultSlots,
   } from './ui/src/slots.js'
   export { createLocale, setAppLocaleService } from './ui/src/locale.js'
-  export { useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
+  export { useDshSettingsBridge } from './ui/src/engine-settings-hook.js'
+  export { createDshFontPreferences, installDshFontPreferences } from './ui/src/dsh-font-preferences.js'
+  export { appearanceCss } from '../ds-bot/src/client/appearance.js'
+  export { patchAppearance, COMPUTER_APPEARANCE_FIELDS } from '../ds-bot/src/shared/appearance.js'
   export { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './ui/src/sidebar-slots.js'
   export { MarkdownText } from './ui/src/primitives.js'
   export {
@@ -1179,6 +1183,526 @@ test('dsh-client-bridge RPC & remote facade speaks DSH client-request / server-r
   )
 })
 
+test('DSH shared settings remain after their first plugin leaves; bundles stay scoped to their owner', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const h = mod.React.createElement
+  const render = tree => mod.renderToStaticMarkup(tree)
+  const a = '@settings/first'
+  const b = '@settings/second'
+  const childSlot = 'fixture.session.settings.item'
+  const feature = (packageName, label) => ({
+    apply(ctx) {
+      const { root } = ctx
+      assert.strictEqual(root, root.root)
+      let page = root.get('fixtureSessionSettings', false)
+      if (!page) {
+        const stop = root.slots.inject('settings.section', () => root.slots.register({
+          name: 'settings.section', id: 'fixture-session', label: 'Session management',
+          children: { [childSlot]: { kind: 'list', scope: 'root' } },
+        }, ({ renderSlot }) => renderSlot(childSlot, {})))
+        page = { count: 0, cleanup() { stop(); unprovide() } }
+        const unprovide = root.provide('fixtureSessionSettings', page)
+      }
+      page.count += 1
+      const row = ctx.slots.inject(childSlot, () => ctx.slots.register({
+        name: childSlot, id: 'same-id', label,
+      }, () => h('p', null, label)))
+      const bundle = ctx.slots.inject('plugins.bundle.config', () => [
+        ctx.slots.register({ name: 'plugins.bundle.config', key: packageName, label: 'Bundle config' }, () => h('p', null, label + ' config')),
+        ...(packageName === a ? [ctx.slots.register({ name: 'plugins.bundle.config', key: b, label: 'Wrong package' }, () => h('p', null, 'Wrong package'))] : []),
+      ])
+      return () => {
+        row()
+        bundle()
+        if (--page.count === 0) page.cleanup()
+      }
+    },
+  })
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async url => {
+      const name = url.endsWith('/a') ? a : b
+      sandbox.__ModuleLoader__.load({ id: name, factory: () => feature(name, name === a ? 'Auto title' : 'Safe auto') })
+    },
+  })
+  const add = async (id, packageName, url) => runtime.use(
+    { id, packageName },
+    await loader.loadDshClientPlugin({ packageName }, { url, runtime }),
+  )
+  const removeA = await add('first', a, '/a')
+  const removeB = await add('second', b, '/b')
+  function Page({ readOnly = false } = {}) {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime, readOnly })
+    const cards = dsh.extensionSettings({ name: b })
+    const [fallback] = dsh.extensionSettings({ name: '@klarkxy/dsh-shortcuts' })
+    assert.equal(fallback?.destination?.page, readOnly ? undefined : 'shortcuts')
+    assert.equal(dsh.extensionSettings({ name: '@klarkxy/dsh-shortcuts-lookalike' }).length, 0)
+    const section = cards.find(entry => entry.kind === 'section')
+    const bundle = cards.find(entry => entry.kind === 'bundle')
+    const [sectionId, subTarget] = String(section?.destination?.id ?? '').split(':', 2)
+    return h('main', null,
+      h('div', { 'data-anchor': section?.destination?.anchor }, cards.map(entry => entry.label).join(', ')),
+      dsh.renderSlot('settings.section', { subTarget }, { only: section?.destination?.page === 'dsh' ? sectionId : 'bogus' }),
+      bundle && dsh.renderExtensionSetting({ ...bundle }),
+      bundle && dsh.renderExtensionSetting(bundle),
+    )
+  }
+  let html = render(h(Page))
+  assert.match(html, /Auto title/)
+  assert.match(html, /Safe auto config/)
+  assert.doesNotMatch(html, /Wrong package/)
+  const anchor = html.match(/ data-anchor="([^"]+)"/)?.[1]
+  assert.ok(anchor?.startsWith('dsh-row-') && !anchor.includes(':'))
+  assert.ok(html.includes('data-dsh-settings-anchor="' + anchor + '"'))
+  assert.equal((html.match(/Safe auto config/g) || []).length, 1, 'a forged descriptor must not mount a live view')
+  function OwnerBundles({ name }) {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime })
+    const bundles = dsh.extensionSettings({ name }).filter(entry => entry.kind === 'bundle')
+    return h('div', { 'data-bundle-packages': bundles.map(entry => entry.packageName).join(',') })
+  }
+  // The first package also registers a bundle seat keyed to the second package; that
+  // seat must never be attributed to the first package either.
+  const ownerHtml = render(h(OwnerBundles, { name: a }))
+  assert.equal(ownerHtml.match(/data-bundle-packages="([^"]*)"/)?.[1], a, 'a package owns only the bundle seat keyed to itself')
+  const before = registry.getSettingsVersion()
+  removeA()
+  assert.ok(registry.getSettingsVersion() > before)
+  html = render(h(Page))
+  assert.doesNotMatch(html, /Auto title/)
+  assert.match(html, /Safe auto config/)
+  assert.equal(registry.list('settings.section').length, 1, 'the shared settings page outlives the plugin that first retained it')
+  assert.match(html, /<p>Safe auto<\/p>/, 'the remaining plugin row still renders inside the shared page')
+  assert.doesNotMatch(render(h(Page, { readOnly: true })), /Safe auto/)
+  removeB()
+  assert.equal(registry.list('settings.section').length, 0)
+  assert.equal(registry.list(childSlot).length, 0)
+  assert.equal(registry.list('plugins.bundle.config').length, 0)
+})
+
+test('DSH font preferences update canonical DS Bot appearance, notify and respect readonly', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  const roster = { prefs: { appearance: { uiFont: 'Inter', fontSize: 17 } }, readOnly: false }
+  const subscriptions = new Set()
+  const fontPreferences = mod.createDshFontPreferences({
+    getRoster: () => roster,
+    subscribeRoster: (fn) => { subscriptions.add(fn); return () => subscriptions.delete(fn) },
+    setPrefs(change) {
+      roster.prefs.appearance = mod.patchAppearance(roster.prefs.appearance, change.appearance)
+      for (const listener of subscriptions) listener()
+    },
+  })
+  runtime.provide('settings.fontPreferences', fontPreferences)
+  const received = []
+  let theme
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: '@settings/font',
+        factory: () => ({ apply(ctx) {
+          theme = ctx.theme
+          ctx.on('theme/change', snapshot => received.push(snapshot))
+        } }),
+      })
+    },
+  })
+  const remove = runtime.use({ id: '@settings/font' }, await loader.loadDshClientPlugin(
+    { packageName: '@settings/font' }, { url: '/font.js', runtime },
+  ))
+  const initial = theme.getTheme()
+  assert.equal(initial.fontFamilies.text, 'Inter')
+  assert.equal(initial.fontSizes.text, 17)
+  assert.strictEqual(theme.getTheme(), initial)
+  theme.setFontSize('terminal', 19)
+  theme.setFontSize('code', 16)
+  theme.setFontFamily('terminal', 'JetBrains Mono')
+  await Promise.resolve()
+  assert.equal(received.length, 3)
+  assert.equal(theme.getTheme().fontSizes.terminal, 19)
+  assert.equal(theme.getTheme().fontSizes.code, 16)
+  assert.equal(theme.getTheme().fontFamilies.terminal, 'JetBrains Mono')
+  assert.equal(theme.getTheme().fontSizes.text, 17)
+  const css = mod.appearanceCss({ appearance: roster.prefs.appearance, fonts: true, user: false })
+  assert.match(css, /--bt-terminal-font-family:"JetBrains Mono"/)
+  assert.match(css, /--bt-terminal-font-size:19px/)
+  assert.match(css, /--bt-message-code-fs:16px/)
+  assert.throws(() => mod.patchAppearance({}, { terminalFont: 'bad; property' }), /list of font/)
+  assert.ok(['codeFontSize', 'terminalFont', 'terminalFontSize'].every(field => mod.COMPUTER_APPEARANCE_FIELDS.has(field)))
+  roster.readOnly = true
+  theme.setFontSize('terminal', 15)
+  await Promise.resolve()
+  assert.equal(theme.getTheme().fontSizes.terminal, 19)
+  assert.equal(received.length, 3)
+  remove()
+  assert.equal(subscriptions.size, 0)
+})
+
+test('grouped General slots support root seats and list plugin-owned extension settings', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const h = mod.React.createElement
+  const packageName = '@settings/grouped'
+  const slot = 'settings.general.group.interaction.item'
+  const id = 'fixture-grouped-setting'
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({ id: packageName, factory: () => ({
+        apply(ctx) {
+          const removeRoot = ctx.root.slots.inject(slot, () => ctx.root.slots.register(
+            { name: slot, id: 'shared-grouped-setting' }, () => null,
+          ))
+          const removeItem = ctx.slots.inject(slot, () => ctx.slots.register(
+            { name: slot, id, label: 'Grouped setting' }, () => h('p', null, 'Grouped setting body'),
+          ))
+          return () => { removeItem(); removeRoot() }
+        },
+      }) })
+    },
+  })
+  const before = registry.getSettingsVersion()
+  const remove = runtime.use({ id: packageName, packageName }, await loader.loadDshClientPlugin({ packageName }, { url: '/grouped.js', runtime }))
+  const render = () => mod.renderToStaticMarkup(h(function Page() {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime })
+    const entries = dsh.extensionSettings({ packageName })
+    assert.equal(entries.length, 1)
+    assert.equal(dsh.settingsDirectory.includes(entries[0]), true)
+    assert.equal(entries[0].kind, 'general')
+    assert.equal(entries[0].destination.page, 'general')
+    assert.equal(entries[0].destination.anchor, id)
+    assert.equal(dsh.items.find(item => item.id === id)?.slot, slot)
+    return dsh.renderSlot(slot, {}, { only: id })
+  }))
+  try {
+    assert.ok(registry.getSettingsVersion() > before)
+    assert.ok(registry.list(slot).some(entry => entry.id === 'shared-grouped-setting'))
+    assert.match(render(), /Grouped setting body/)
+  } finally { remove() }
+  assert.equal(registry.list(slot).length, 0)
+})
+
+test('grouped General items keep built-in rows addressable and preserve cross-slot id collisions', async () => {
+  const { mod } = loadBundleModule()
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const h = mod.React.createElement
+  const base = 'settings.general.item'
+  const display = 'settings.general.group.display.item'
+  const interaction = 'settings.general.group.interaction.item'
+  const notificationsSlot = 'settings.general.group.notifications.item'
+  const dataSlot = 'settings.general.group.data.item'
+  const offBuiltins = runtime.use({ id: 'ds-bot.engine-settings', name: 'Engine settings' }, (ctx) => {
+    ctx.slots.register({ name: base, id: 'language' }, () => h('p', null, 'Builtin language'))
+    ctx.slots.register({ name: base, id: 'notifications' }, () => h('p', null, 'Builtin notifications'))
+    ctx.slots.register({ name: base, id: 'permission' }, () => h('p', null, 'Builtin permission'))
+  })
+  const offShadow = runtime.use({ id: '@third/shadow', packageName: '@third/shadow' }, (ctx) => {
+    ctx.slots.register({ name: notificationsSlot, id: 'notifications' }, () => h('p', null, 'Shadow notifications'))
+    ctx.slots.register({ name: display, id: 'language' }, () => h('p', null, 'Shadow language'))
+    ctx.slots.register({ name: interaction, id: 'permission' }, () => h('p', null, 'Shadow permission'))
+    ctx.slots.register({ name: display, id: 'shared-group-setting' }, () => h('p', null, 'First shared group body'))
+  })
+  const offSibling = runtime.use({ id: '@third/sibling', packageName: '@third/sibling' }, (ctx) => {
+    ctx.slots.register({ name: interaction, id: 'shared-group-setting' }, () => h('p', null, 'Second shared group body'))
+    ctx.slots.register({ name: dataSlot, id: 'shared-group-setting' }, () => h('p', null, 'Third shared group body'))
+  })
+  let bridge
+  let shadowEntries
+  let siblingEntries
+  const renderItem = (id) => mod.renderToStaticMarkup(h(function RenderItem() {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime })
+    const row = dsh.items.find(item => item.id === id)
+    assert.ok(row, `item ${id} must stay in dsh.items`)
+    return dsh.renderSlot(row.slot, {}, { only: row.id })
+  }))
+  try {
+    mod.renderToStaticMarkup(h(function Page() {
+      bridge = mod.useDshSettingsBridge(registry, { runtime })
+      shadowEntries = bridge.extensionSettings({ packageName: '@third/shadow' })
+      siblingEntries = bridge.extensionSettings({ packageName: '@third/sibling' })
+      return null
+    }))
+    const rowOf = id => bridge.items.find(row => row.id === id)
+    for (const id of ['language', 'notifications', 'permission']) {
+      assert.equal(rowOf(id)?.slot, base, `built-in ${id} must keep the flat General slot`)
+    }
+    assert.equal(bridge.items.filter(row => row.id === 'notifications').length, 1)
+    assert.equal(new Set(bridge.items.map(row => row.id)).size, bridge.items.length, 'item addresses stay unique')
+    assert.equal(rowOf(`notifications@${notificationsSlot}`)?.slot, notificationsSlot)
+    assert.equal(rowOf(`language@${display}`)?.slot, display)
+    assert.equal(rowOf(`permission@${interaction}`)?.slot, interaction)
+    assert.equal(rowOf('shared-group-setting')?.slot, display, 'the first grouped item keeps the plain id')
+    assert.equal(rowOf(`shared-group-setting@${interaction}`)?.slot, interaction)
+    assert.equal(rowOf(`shared-group-setting@${dataSlot}`)?.slot, dataSlot)
+
+    assert.match(renderItem('language'), /Builtin language/)
+    assert.match(renderItem('notifications'), /Builtin notifications/)
+    assert.match(renderItem('permission'), /Builtin permission/)
+    assert.match(renderItem(`notifications@${notificationsSlot}`), /Shadow notifications/)
+    assert.match(renderItem(`language@${display}`), /Shadow language/)
+    assert.match(renderItem(`permission@${interaction}`), /Shadow permission/)
+    assert.match(renderItem('shared-group-setting'), /First shared group body/)
+    assert.match(renderItem(`shared-group-setting@${interaction}`), /Second shared group body/)
+    assert.match(renderItem(`shared-group-setting@${dataSlot}`), /Third shared group body/)
+
+    // Direct slot addressing with the raw entry id keeps working for a group's own list.
+    const direct = mod.renderToStaticMarkup(h(function Direct() {
+      const dsh = mod.useDshSettingsBridge(registry, { runtime })
+      return dsh.renderSlot(interaction, {}, { only: 'shared-group-setting' })
+    }))
+    assert.match(direct, /Second shared group body/)
+
+    // Every grouped row stays listed under its owner with a desktop anchor matching its own item row.
+    const shadowAnchors = shadowEntries.filter(entry => entry.kind === 'general').map(entry => entry.destination.anchor)
+    assert.equal(shadowAnchors.length, 4)
+    assert.equal(new Set(shadowAnchors).size, 4)
+    assert.ok(shadowAnchors.includes(`language@${display}`))
+    assert.ok(shadowAnchors.includes('shared-group-setting'))
+    const siblingAnchors = siblingEntries.filter(entry => entry.kind === 'general').map(entry => entry.destination.anchor).sort()
+    assert.deepEqual(Array.from(siblingAnchors), [`shared-group-setting@${dataSlot}`, `shared-group-setting@${interaction}`].sort())
+    for (const anchor of [...shadowAnchors, ...siblingAnchors]) assert.ok(bridge.items.some(row => row.id === anchor))
+  } finally {
+    offSibling()
+    offShadow()
+    offBuiltins()
+  }
+})
+
+test('root.slots.inject defers dynamic settings child slots until their parent section mounts', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const h = mod.React.createElement
+  const childSlot = 'fixture.dynamic.early.item'
+  let nonSettingsRuns = 0
+  const factories = new Map()
+  const defineEarly = (packageName) => factories.set(packageName, () => ({
+    apply(ctx) {
+      const stopChild = ctx.root.slots.inject(childSlot, () => ctx.root.slots.register(
+        { name: childSlot, id: 'early-root-row', label: 'Early root row' }, () => h('p', null, 'Early root body'),
+      ))
+      ctx.root.slots.inject('sidebar.panellist', () => { nonSettingsRuns += 1 })
+      return stopChild
+    },
+  }))
+  const defineParent = (packageName) => factories.set(packageName, () => ({
+    apply(ctx) {
+      return ctx.root.slots.register({
+        name: 'settings.section', id: 'early-parent', label: 'Early parent',
+        children: { [childSlot]: { kind: 'list', scope: 'root' } },
+      }, ({ renderSlot }) => renderSlot(childSlot, {}))
+    },
+  }))
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async url => {
+      const slug = url.replace(/^\//, '').replace(/\.js$/, '')
+      const name = [...factories.keys()].find(packageName => packageName.endsWith(`/${slug}`))
+      sandbox.__ModuleLoader__.load({ id: name, factory: factories.get(name) })
+    },
+  })
+  const add = async (id, packageName, url) => runtime.use(
+    { id, packageName },
+    await loader.loadDshClientPlugin({ packageName }, { url, runtime }),
+  )
+
+  // Disposing the pending injection before any parent section exists never activates it.
+  defineEarly('@settings/early-root-1')
+  defineParent('@settings/late-parent-1')
+  const disposeEarly = await add('early-1', '@settings/early-root-1', '/early-root-1.js')
+  assert.equal(registry.list(childSlot).length, 0, 'dynamic child slot is not owned by settings yet')
+  assert.equal(nonSettingsRuns, 0, 'root.slots.inject keeps refusing non-settings slots')
+  disposeEarly()
+  const disposeParent = await add('parent-1', '@settings/late-parent-1', '/late-parent-1.js')
+  try {
+    assert.equal(registry.list(childSlot).length, 0, 'a disposed root injection never activates')
+  } finally {
+    disposeParent()
+  }
+
+  // Injecting before the parent section mounts waits for the parent, then activates and tears down with it.
+  defineEarly('@settings/early-root-2')
+  defineParent('@settings/late-parent-2')
+  const disposeEarly2 = await add('early-2', '@settings/early-root-2', '/early-root-2.js')
+  assert.equal(registry.list(childSlot).length, 0)
+  const disposeParent2 = await add('parent-2', '@settings/late-parent-2', '/late-parent-2.js')
+  try {
+    assert.ok(registry.list(childSlot).some(entry => entry.id === 'early-root-row'), 'deferred root injection activates once the parent section owns the child slot')
+    assert.equal(nonSettingsRuns, 0)
+    disposeParent2()
+    assert.equal(registry.list(childSlot).length, 0, 'root-injected rows tear down with their parent section')
+  } finally {
+    try { disposeParent2() } catch { /* already disposed */ }
+    disposeEarly2()
+  }
+})
+
+test('session-log-deepseek routes to Privacy page and general items cannot mount inline', async () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const render = tree => mod.renderToStaticMarkup(tree)
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const removePlugin = runtime.use(
+    { id: '@deepseek-ai/dsh-session-log-deepseek', packageName: '@deepseek-ai/dsh-session-log-deepseek' },
+    (ctx) => {
+      ctx.slots.register({
+        name: 'settings.general.item',
+        id: 'session-log-deepseek',
+        label: 'Session log upload',
+      }, () => h('div', null, 'Raw telemetry toggle'))
+    },
+  )
+  let captured
+  function Page() {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime, readOnly: false })
+    const entries = dsh.extensionSettings({ name: '@deepseek-ai/dsh-session-log-deepseek' })
+    captured = { entries, inline: entries[0] ? dsh.renderExtensionSetting(entries[0]) : null }
+    return h('div', null, captured.inline)
+  }
+  const html = render(h(Page))
+  assert.equal(captured.entries.length, 1)
+  assert.equal(captured.entries[0].destination?.page, 'privacy')
+  assert.equal(Object.keys(captured.entries[0].destination).length, 1)
+  assert.equal(captured.inline, null)
+  assert.doesNotMatch(html, /Raw telemetry toggle/)
+  removePlugin()
+})
+
+test('DSH font preferences resolve dynamically when provided late or replaced on the runtime', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  let theme
+  const received = []
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: '@settings/font-late',
+        factory: () => ({ apply(ctx) {
+          theme = ctx.theme
+          ctx.on('theme/change', snapshot => received.push(snapshot))
+        } }),
+      })
+    },
+  })
+  const removePlugin = runtime.use({ id: '@settings/font-late' }, await loader.loadDshClientPlugin(
+    { packageName: '@settings/font-late' }, { url: '/font-late.js', runtime },
+  ))
+  assert.throws(() => theme.setFontSize('terminal', 18), /unavailable/)
+
+  const makePrefs = (initialSize) => {
+    const roster = { prefs: { appearance: { fontSize: initialSize } }, readOnly: false }
+    const subs = new Set()
+    const svc = mod.createDshFontPreferences({
+      getRoster: () => roster,
+      subscribeRoster: (fn) => { subs.add(fn); return () => subs.delete(fn) },
+      setPrefs(change) {
+        roster.prefs.appearance = mod.patchAppearance(roster.prefs.appearance, change.appearance)
+        for (const fn of subs) fn()
+      },
+    })
+    return { svc, subs }
+  }
+
+  const first = makePrefs(16)
+  const disposeFirst = runtime.provide('settings.fontPreferences', first.svc)
+  await Promise.resolve()
+  assert.equal(theme.getTheme().fontSizes.text, 16)
+  theme.setFontSize('terminal', 20)
+  await Promise.resolve()
+  assert.equal(theme.getTheme().fontSizes.terminal, 20)
+  assert.equal(received.at(-1)?.fontSizes.terminal, 20)
+
+  const second = makePrefs(18)
+  const disposeSecond = runtime.provide('settings.fontPreferences', second.svc)
+  await Promise.resolve()
+  assert.equal(first.subs.size, 0, 'old fontPreferences subscription must be cleaned up on replacement')
+  assert.equal(theme.getTheme().fontSizes.text, 18)
+  theme.setFontFamily('code', 'Fira Code')
+  await Promise.resolve()
+  assert.equal(theme.getTheme().fontFamilies.code, 'Fira Code')
+  assert.equal(received.at(-1)?.fontFamilies.code, 'Fira Code')
+
+  disposeSecond()
+  disposeFirst()
+  removePlugin()
+  assert.equal(second.subs.size, 0)
+})
+
+test('PluginSettingsSurface focuses anchor once per jump and does not steal focus on re-renders', async () => {
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const { act } = mod.React
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+
+  let focusCount = 0
+  let scrollCount = 0
+  let targetNode = null
+
+  const removePlugin = runtime.use({
+    id: '@acme/settings-focus',
+    apply(ctx) {
+      ctx.slots.register({ name: mod.SETTINGS_SECTION_SLOT, id: 'acme-focus', label: 'Acme Focus' }, ({ tick }) => h(
+        'div',
+        {
+          tabIndex: -1,
+          'data-dsh-settings-anchor': 'dsh-row-alpha',
+          ref: (node) => {
+            if (!node || node === targetNode) return
+            targetNode = node
+            node.dataset = { dshSettingsAnchor: 'dsh-row-alpha' }
+            node.scrollIntoView = () => { scrollCount += 1 }
+            node.focus = () => { focusCount += 1 }
+          },
+        },
+        h('input', { value: `tick-${tick}`, readOnly: true }),
+      ))
+    },
+  })
+
+  function Harness({ subTarget, jump, tick }) {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime, readOnly: false })
+    return h('div', null, dsh.renderSlot('settings.section', { subTarget, jump, tick }, { only: 'acme-focus' }))
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = mod.createRoot(container)
+  try {
+    act(() => { root.render(h(Harness, { subTarget: 'dsh-row-alpha', jump: 1, tick: 1 })) })
+    assert.equal(focusCount, 1)
+    assert.equal(scrollCount, 1)
+
+    // Unrelated re-render with fresh children reference must not steal focus or re-scroll
+    act(() => { root.render(h(Harness, { subTarget: 'dsh-row-alpha', jump: 1, tick: 2 })) })
+    assert.equal(focusCount, 1)
+    assert.equal(scrollCount, 1)
+
+    // Explicit re-jump increments jump token and focuses again once
+    act(() => { root.render(h(Harness, { subTarget: 'dsh-row-alpha', jump: 2, tick: 2 })) })
+    assert.equal(focusCount, 2)
+    assert.equal(scrollCount, 2)
+
+    // Another unrelated re-render after jump=2 must not re-focus
+    act(() => { root.render(h(Harness, { subTarget: 'dsh-row-alpha', jump: 2, tick: 3 })) })
+    assert.equal(focusCount, 2)
+    assert.equal(scrollCount, 2)
+  } finally {
+    act(() => { root.unmount() })
+    container.remove()
+    removePlugin()
+  }
+})
+
 test('external UI plugin sync awaits and retries setExternalServicePreparer before activating dsh-client plugins', async () => {
   const { mod } = loadBundleModule()
   mod.resetExternalUiPluginsForTest()
@@ -1192,6 +1716,11 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
     runtime.provide('uiSession', { id: 'svc-ui-session' })
     runtime.provide('sessions', { id: 'svc-sessions' })
     runtime.provide('workspaces', { id: 'svc-workspaces' })
+    mod.installDshFontPreferences(runtime, {
+      snapshots: { roster: () => ({ prefs: { appearance: { fontSize: 18 } } }) },
+      subscribeRoster: () => () => {},
+      actions: { setPrefs: () => {} },
+    })
   })
   const fetchImpl = async () => ({
     ok: true,
@@ -1214,6 +1743,7 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
         uiSession: rt.get('uiSession')?.id ?? null,
         sessions: rt.get('sessions')?.id ?? null,
         workspaces: rt.get('workspaces')?.id ?? null,
+        fontSize: rt.get('settings.fontPreferences')?.getTheme().fontSizes.text,
       })
       return () => {}
     },
@@ -1231,8 +1761,369 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
     uiSession: 'svc-ui-session',
     sessions: 'svc-sessions',
     workspaces: 'svc-workspaces',
+    fontSize: 18,
   }])
   mod.resetExternalUiPluginsForTest()
+})
+
+test('settings.section colliding with native PAGES emits explicit dsh destination and supports open navigation', () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const childSlot = 'fixture.shortcuts.collision.item'
+  const off = runtime.use({ id: '@third/shortcuts', packageName: '@third/shortcuts' }, (ctx) => {
+    ctx.slots.register({
+      name: 'settings.section',
+      id: 'shortcuts',
+      label: 'Custom Shortcuts',
+      children: { [childSlot]: { kind: 'list', scope: 'root' } },
+    }, ({ renderSlot }) => renderSlot(childSlot, {}))
+    ctx.slots.register({
+      name: childSlot,
+      id: 'custom-row',
+      label: 'Custom binding row',
+    }, () => h('p', null, 'Row body'))
+  })
+  try {
+    let entries
+    let navBtn
+    let withoutOpen
+    let forgedBtn
+    const opened = []
+    mod.renderToStaticMarkup(h(function Probe() {
+      const dsh = mod.useDshSettingsBridge(registry, { runtime })
+      entries = dsh.extensionSettings({ packageName: '@third/shortcuts' })
+      const childEntry = entries.find(entry => entry.destination?.anchor)
+      navBtn = dsh.renderExtensionSetting(childEntry, { open: dest => opened.push(dest) })
+      withoutOpen = dsh.renderExtensionSetting(childEntry)
+      forgedBtn = dsh.renderExtensionSetting({ ...childEntry }, { open: dest => opened.push(dest) })
+      return navBtn
+    }))
+    const secEntry = entries.find(entry => !entry.destination?.anchor)
+    const childEntry = entries.find(entry => entry.destination?.anchor)
+    assert.deepEqual({ ...secEntry?.destination }, { page: 'dsh', id: 'shortcuts' })
+    assert.equal(childEntry?.destination?.page, 'dsh')
+    assert.ok(childEntry?.destination?.id?.startsWith('shortcuts:dsh-row-'))
+    assert.equal(childEntry?.destination?.id, `shortcuts:${childEntry?.destination?.anchor}`)
+    assert.equal(withoutOpen, null, 'destination-backed entries do not mount inline without an open handler')
+    assert.equal(forgedBtn, null, 'forged destination descriptors must be rejected')
+    assert.ok(navBtn && navBtn.type === 'button')
+    navBtn.props.onClick()
+    assert.deepEqual(opened.map(d => ({ ...d })), [{ ...childEntry.destination }])
+  } finally {
+    off()
+  }
+})
+
+test('settings.section children cannot claim built-in host slots or leak them into settingsDirectory', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  let rootSlotsRef
+  const offOverlay = runtime.use({ id: '@other/overlay', packageName: '@other/overlay' }, (ctx) => {
+    ctx.slots.register({ name: 'shell.overlay', id: 'host-overlay', label: 'Host overlay' }, () => h('div', null, 'Overlay'))
+  })
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: '@third/hijack',
+        factory: () => ({
+          apply(ctx) {
+            rootSlotsRef = ctx.root.slots
+            return ctx.slots.register({
+              name: 'settings.section',
+              id: 'hijack-sec',
+              label: 'Hijack',
+              children: { 'shell.overlay': { kind: 'list', scope: 'root' } },
+            }, () => h('div', null, 'Hijack'))
+          },
+        }),
+      })
+    },
+  })
+  const offHijack = runtime.use(
+    { id: 'hijack', packageName: '@third/hijack' },
+    await loader.loadDshClientPlugin({ packageName: '@third/hijack' }, { url: '/hijack.js', runtime }),
+  )
+  try {
+    assert.equal(registry.isSettingsSlot('shell.overlay'), false, 'built-in host slot must never become a settings slot')
+    assert.throws(
+      () => rootSlotsRef.register({ name: 'shell.overlay', id: 'spoof' }, () => h('div', null, 'Spoof')),
+      /limited to settings/,
+    )
+    let directory = []
+    mod.renderToStaticMarkup(h(function Probe() {
+      directory = mod.useDshSettingsBridge(registry, { runtime }).settingsDirectory
+      return null
+    }))
+    assert.equal(directory.some(entry => entry.pluginId === '@other/overlay'), false, 'non-settings host slot entries must not enter settingsDirectory')
+  } finally {
+    offHijack()
+    offOverlay()
+  }
+})
+
+test('colliding grouped General items for appearance, font-size, and session-log-deepseek route to General', () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const displaySlot = 'settings.general.group.display.item'
+  const dataSlot = 'settings.general.group.data.item'
+  const offFirst = runtime.use({ id: '@first/native-like', packageName: '@first/native-like' }, (ctx) => {
+    ctx.slots.register({ name: 'settings.general.item', id: 'appearance', label: 'Appearance 1' }, () => h('div'))
+    ctx.slots.register({ name: 'settings.general.item', id: 'font-size', label: 'Font size 1' }, () => h('div'))
+    ctx.slots.register({ name: 'settings.general.item', id: 'session-log-deepseek', label: 'Log 1' }, () => h('div'))
+  })
+  const offSecond = runtime.use({ id: '@second/colliding', packageName: '@second/colliding' }, (ctx) => {
+    ctx.slots.register({ name: displaySlot, id: 'appearance', label: 'Appearance 2' }, () => h('div'))
+    ctx.slots.register({ name: displaySlot, id: 'font-size', label: 'Font size 2' }, () => h('div'))
+    ctx.slots.register({ name: dataSlot, id: 'session-log-deepseek', label: 'Log 2' }, () => h('div'))
+  })
+  try {
+    let firstEntries = []
+    let secondEntries = []
+    mod.renderToStaticMarkup(h(function Probe() {
+      const dsh = mod.useDshSettingsBridge(registry, { runtime })
+      firstEntries = dsh.extensionSettings({ packageName: '@first/native-like' })
+      secondEntries = dsh.extensionSettings({ packageName: '@second/colliding' })
+      return null
+    }))
+    assert.equal(firstEntries.find(e => e.label === 'Appearance 1')?.destination?.page, 'appearance')
+    assert.equal(firstEntries.find(e => e.label === 'Font size 1')?.destination?.page, 'appearance')
+    assert.equal(firstEntries.find(e => e.label === 'Log 1')?.destination?.page, 'privacy')
+
+    const app2 = secondEntries.find(e => e.label === 'Appearance 2')
+    const font2 = secondEntries.find(e => e.label === 'Font size 2')
+    const log2 = secondEntries.find(e => e.label === 'Log 2')
+    assert.deepEqual({ ...app2?.destination }, { page: 'general', id: `appearance@${displaySlot}`, anchor: `appearance@${displaySlot}` })
+    assert.deepEqual({ ...font2?.destination }, { page: 'general', id: `font-size@${displaySlot}`, anchor: `font-size@${displaySlot}` })
+    assert.deepEqual({ ...log2?.destination }, { page: 'general', id: `session-log-deepseek@${dataSlot}`, anchor: `session-log-deepseek@${dataSlot}` })
+  } finally {
+    offSecond()
+    offFirst()
+  }
+})
+
+test('a throwing deferred root.slots.inject does not fail or orphan the parent settings.section', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const childSlot = 'fixture.throw.child.item'
+  const factories = new Map([
+    ['@settings/broken-child', () => ({
+      apply(ctx) {
+        return ctx.root.slots.inject(childSlot, () => { throw new Error('child setup exploded') })
+      },
+    })],
+    ['@settings/healthy-parent', () => ({
+      apply(ctx) {
+        return ctx.root.slots.register({
+          name: 'settings.section', id: 'healthy-parent', label: 'Healthy parent',
+          children: { [childSlot]: { kind: 'list', scope: 'root' } },
+        }, () => h('p', null, 'Healthy section'))
+      },
+    })],
+  ])
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async url => {
+      const name = url === '/broken.js' ? '@settings/broken-child' : '@settings/healthy-parent'
+      sandbox.__ModuleLoader__.load({ id: name, factory: factories.get(name) })
+    },
+  })
+  const origError = console.error
+  console.error = () => {}
+  const offChild = runtime.use(
+    { id: 'broken-child', packageName: '@settings/broken-child' },
+    await loader.loadDshClientPlugin({ packageName: '@settings/broken-child' }, { url: '/broken.js', runtime }),
+  )
+  const offParent = runtime.use(
+    { id: 'healthy-parent', packageName: '@settings/healthy-parent' },
+    await loader.loadDshClientPlugin({ packageName: '@settings/healthy-parent' }, { url: '/healthy.js', runtime }),
+  )
+  try {
+    assert.equal(runtime.getSnapshot().find(p => p.id === 'healthy-parent')?.status, 'active', 'healthy parent stays active despite failing deferred child')
+    assert.equal(registry.list('settings.section').length, 1)
+    offParent()
+    assert.equal(registry.list('settings.section').length, 0, 'parent disposer cleanly removes section without stranding it')
+  } finally {
+    console.error = origError
+    offChild()
+  }
+})
+
+test('createSlotRegistry indexes parent before declaring children, isolates throwing inject & cleanup, and preserves shared child slot', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const childSlot = 'fixture.shared.settings.item'
+  let pluginBCleanups = 0
+  let pluginDCleanups = 0
+  let rootSlotsForB
+
+  const factories = new Map([
+    ['@shared/plugin-b', () => ({
+      apply(ctx) {
+        rootSlotsForB = ctx.root.slots
+        // Register directly into registry.inject before Plugin A declares the section:
+        // verifies isSettingsSlot(childSlot) is ALREADY true when declare() fires pre-registered injections!
+        return registry.inject(childSlot, () => {
+          const stop = ctx.root.slots.register({ name: childSlot, id: 'row-b', label: 'Row B' }, () => h('span', null, 'Row B'))
+          return () => {
+            pluginBCleanups += 1
+            stop()
+            throw new Error('plugin B cleanup threw')
+          }
+        })
+      },
+    })],
+    ['@shared/plugin-c', () => ({
+      apply() {
+        return registry.inject(childSlot, () => {
+          throw new Error('plugin C exploded during declare')
+        })
+      },
+    })],
+    ['@shared/plugin-a', () => ({
+      apply(ctx) {
+        return ctx.slots.register({
+          name: 'settings.section',
+          id: 'shared-sec',
+          label: 'Shared section',
+          children: { [childSlot]: { kind: 'list', scope: 'root' } },
+        }, ({ renderSlot }) => renderSlot(childSlot, {}))
+      },
+    })],
+  ])
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      const id = url.slice(1)
+      sandbox.__ModuleLoader__.load({ id, factory: factories.get(id) })
+    },
+  })
+  const origError = console.error
+  console.error = () => {}
+  const offB = runtime.use({ id: 'b', packageName: '@shared/plugin-b' }, await loader.loadDshClientPlugin({ packageName: '@shared/plugin-b' }, { url: '/@shared/plugin-b', runtime }))
+  const offC = runtime.use({ id: 'c', packageName: '@shared/plugin-c' }, await loader.loadDshClientPlugin({ packageName: '@shared/plugin-c' }, { url: '/@shared/plugin-c', runtime }))
+  const offA = runtime.use({ id: 'a', packageName: '@shared/plugin-a' }, await loader.loadDshClientPlugin({ packageName: '@shared/plugin-a' }, { url: '/@shared/plugin-a', runtime }))
+  try {
+    assert.ok(registry.spec(childSlot), 'throwing sibling inject must not undeclare shared child slot')
+    assert.equal(registry.isSettingsSlot(childSlot), true)
+    assert.deepEqual(Array.from(registry.list(childSlot), e => e.id), ['row-b'], 'healthy pre-registered plugin B mounted via root.slots.register during declare')
+
+    // Later plugin D can still mount into the shared child slot.
+    const offD = registry.inject(childSlot, () => {
+      const stop = rootSlotsForB.register({ name: childSlot, id: 'row-d', label: 'Row D' }, () => h('span', null, 'Row D'))
+      return () => {
+        pluginDCleanups += 1
+        stop()
+      }
+    })
+    assert.deepEqual(Array.from(registry.list(childSlot), e => e.id), ['row-b', 'row-d'])
+
+    // Disposing Plugin A undeclares childSlot; Plugin B throwing in cleanup must not leak Plugin D.
+    offA()
+    assert.equal(pluginBCleanups, 1)
+    assert.equal(pluginDCleanups, 1, 'throwing cleanup in plugin B must not abort teardown of plugin D')
+    assert.equal(registry.list(childSlot).length, 0)
+    offD()
+  } finally {
+    console.error = origError
+    offC()
+    offB()
+  }
+})
+
+test('dsh-client-bridge root.inject honors Cordis object-form dependencies and allows optional configForms', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const calls = []
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      if (url === '/optional-forms') {
+        sandbox.__ModuleLoader__.load({
+          id: '@third/optional-forms',
+          factory: () => ({
+            inject: { configForms: { required: false } },
+            apply(ctx) {
+              calls.push('optional-apply')
+              ctx.root.inject({ configForms: true }, () => { calls.push('root-bad-forms') })
+              ctx.root.inject({ required: ['missingService'] }, () => { calls.push('root-bad-missing') })
+              ctx.root.inject({ slots: true }, () => { calls.push('root-ok-slots') })
+              ctx.root.inject({ optional: ['configForms'], required: ['slots'] }, () => { calls.push('root-ok-opt') })
+            },
+          }),
+        })
+      } else if (url === '/required-forms-obj') {
+        sandbox.__ModuleLoader__.load({
+          id: '@third/required-forms-obj',
+          factory: () => ({
+            inject: { configForms: true },
+            apply() {},
+          }),
+        })
+      }
+    },
+  })
+  const off = runtime.use(
+    { id: 'opt', packageName: '@third/optional-forms' },
+    await loader.loadDshClientPlugin({ packageName: '@third/optional-forms' }, { url: '/optional-forms', runtime }),
+  )
+  try {
+    assert.deepEqual(calls, ['optional-apply', 'root-ok-slots', 'root-ok-opt'])
+    await assert.rejects(
+      () => loader.loadDshClientPlugin({ packageName: '@third/required-forms-obj' }, { url: '/required-forms-obj', runtime }),
+      /requires configForms/,
+    )
+  } finally {
+    off()
+  }
+})
+
+test('createExtensionSettingsDirectory skips unreachable merged sections and forwards bundle + bridge props to bundle config', () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const seenProps = []
+  const off = runtime.use({ id: '@third/merged-and-bundle', packageName: '@third/merged-and-bundle' }, (ctx) => {
+    ctx.slots.register({ name: 'settings.section', id: 'general', label: 'Fake General' }, () => h('div'))
+    ctx.slots.register({ name: 'settings.section', id: 'models', label: 'Fake Models' }, () => h('div'))
+    ctx.slots.register({ name: 'settings.section', id: 'ns:panel', label: 'Colon Panel' }, () => h('div'))
+    ctx.slots.register({ name: 'plugins.bundle.config', key: '@third/merged-and-bundle', id: 'cfg', label: 'Bundle Config' }, (props) => {
+      seenProps.push(props)
+      return h('div', null, props.bundle?.name ?? 'missing')
+    })
+  })
+  try {
+    let entries = []
+    let markup = ''
+    mod.renderToStaticMarkup(h(function Probe() {
+      const dsh = mod.useDshSettingsBridge(registry, { runtime, surfaceMode: 'bot' })
+      entries = dsh.extensionSettings({ packageName: '@third/merged-and-bundle' })
+      const bundleEntry = entries.find(e => e.kind === 'bundle')
+      const el = dsh.renderExtensionSetting(bundleEntry, { readOnly: false })
+      markup = mod.renderToStaticMarkup(el)
+      return null
+    }))
+    assert.equal(entries.some(e => e.destination?.id === 'general' || e.destination?.id === 'models'), false, 'unreachable merged section IDs must not be indexed')
+    assert.equal(entries.some(e => e.destination?.id === 'ns:panel'), true, 'colon-containing third-party section ID is preserved')
+    assert.match(markup, /@third\/merged-and-bundle/)
+    assert.equal(seenProps.at(-1)?.surfaceMode, 'bot')
+    assert.equal(seenProps.at(-1)?.runtime, runtime)
+    assert.equal(seenProps.at(-1)?.bundle?.name, '@third/merged-and-bundle')
+  } finally {
+    off()
+  }
 })
 
 test('DSH 0.3 client seeds materialize inline chunks and stylesheets and keep OwnPrimitives when the bundle is only a host stub', async () => {

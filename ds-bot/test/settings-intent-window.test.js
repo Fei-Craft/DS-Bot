@@ -69,7 +69,7 @@ const cleanups = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
 
 /** Settings over a team that keeps what is saved, as the host would send it back. */
-async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoster(), refuse = () => undefined, page = 'overview', more = {} } = {}) {
+async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoster(), refuse = () => undefined, page = 'overview', more = {}, dsh, followRoutes = false } = {}) {
   const asked = []
   const saved = []
   let closed = 0
@@ -77,9 +77,12 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
   window.document.body.append(host)
   const root = createRoot(host)
   let state = roster
-  let currentPage = page
+  let route = { page, id: null }
   const actions = {
-    openSettings(nextPage) { if (nextPage) { currentPage = nextPage; draw() } },
+    openSettings(nextPage, id = null) {
+      if (followRoutes) { route = { page: nextPage, id }; draw() }
+      else if (nextPage) { route = { page: nextPage, id: id ?? null }; draw() }
+    },
     closeSettings: () => { closed += 1 }, setSurface() {}, folders: async () => ({ team: '/work' }),
     planSettings: async (request, signal) => { asked.push(request); return plan(request, signal) },
     setPrefs: async (patch) => {
@@ -91,7 +94,7 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
     },
     ...more,
   }
-  const draw = () => root.render(React.createElement(SettingsDialog, { page: currentPage, id: null, roster: state, actions }))
+  const draw = () => root.render(React.createElement(SettingsDialog, { ...route, roster: state, actions, dsh }))
   await act(async () => draw())
   const $ = selector => window.document.querySelector(selector)
   const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
@@ -332,6 +335,74 @@ test('one place to go opens right there; every page is one click away', async ()
   assert.equal(direct.$('.bt-intent').dataset.entry, 'pages', 'a direct route opens on its page')
   assert.ok(direct.$('.bt-settings') && direct.$('.bt-intent-input'), 'under the same input')
   assert.deepEqual([['overview', null], [undefined, undefined], ['guide', null], ['models', null], ['overview', 'x']].map(args => isFrontPage(...args)), [true, true, true, false, false])
+})
+
+test('extension search opens the same child row inline and in full Settings', async () => {
+  const anchor = 'dsh-row-extension-fixture'
+  const dsh = {
+    sections: [{ id: 'extension-fixture', label: 'Fixture section' }],
+    settingsDirectory: [{ id: 'entry', pluginId: 'fixture', kind: 'section', label: 'Exceptional widget', destination: { page: 'extension-fixture', id: anchor, anchor } }],
+    renderSlot: (slot, props, { only }) => slot === 'settings.section' && only === 'extension-fixture'
+      ? React.createElement('div', { 'data-tested-anchor': props.subTarget }, 'Fixture page') : null,
+  }
+  const inline = await open({ dsh })
+  await inline.type('Exceptional widget')
+  await inline.wait(220)
+  assert.ok(inline.$(`.bt-live-page [data-tested-anchor="${anchor}"]`))
+  await inline.close()
+  const full = await open({ dsh, page: 'appearance', followRoutes: true })
+  await full.type('Exceptional widget')
+  await full.wait(220)
+  await full.enter()
+  await full.wait(50)
+  assert.ok(full.$(`.bt-settings-main [data-tested-anchor="${anchor}"]`))
+})
+
+test('inline Plugins can follow extension links from the engine plugin detail', async () => {
+  const anchor = 'dsh-row-linked-fixture'
+  const dsh = {
+    sections: [{ id: 'plugins' }, { id: 'extension-fixture', label: 'Fixture section' }],
+    renderSlot: (slot, props, { only }) => {
+      if (slot !== 'settings.section') return null
+      if (only === 'extension-fixture') return React.createElement('div', { 'data-tested-anchor': props.subTarget })
+      if (only !== 'plugins' || !props.detailComponents) return null
+      return React.createElement(props.detailComponents.ExtensionSettings, {
+        entries: [{ id: 'link', label: 'Linked extension setting', destination: { page: 'extension-fixture', id: anchor, anchor } }],
+        open: props.openExtensionSettings,
+      })
+    },
+  }
+  const ui = await open({ dsh, more: { pluginsList: async () => ({ items: [] }) } })
+  await ui.type('plugins')
+  await ui.wait(220)
+  const buttons = '.bt-live-page button'
+  const findButton = label => ui.text(buttons).findIndex(text => text.includes(label))
+  assert.ok(findButton('MCP services') >= 0)
+  const engineButton = findButton('Engine plugins')
+  assert.ok(engineButton >= 0)
+  await act(async () => document.querySelectorAll(buttons)[engineButton].click())
+  assert.match(ui.$('.bt-live-page')?.textContent ?? '', /Linked extension setting/)
+  const link = findButton('Open settings')
+  assert.ok(link >= 0)
+  await act(async () => document.querySelectorAll(buttons)[link].click())
+  assert.ok(ui.$(`.bt-live-page [data-tested-anchor="${anchor}"]`))
+  await ui.click('.bt-live-back')
+  assert.equal(ui.$(`.bt-live-page [data-tested-anchor="${anchor}"]`), null)
+  assert.ok(findButton('Open settings') >= 0)
+  await ui.click('.bt-live-back')
+  const mcpButton = findButton('MCP services')
+  assert.ok(mcpButton >= 0)
+  await act(async () => document.querySelectorAll(buttons)[mcpButton].click())
+  const connectors = findButton('Open Connectors')
+  assert.ok(connectors >= 0)
+  await act(async () => document.querySelectorAll(buttons)[connectors].click())
+  assert.equal(ui.$('.bt-live-page').dataset.page, 'connectors')
+  assert.equal(ui.$('.bt-live-page > .bt-live-route[data-active] :is(.bt-plg-sub-head, .bt-app-sub-head)'), null, 'active routed connector detail has no sub-head while retained MCP sub-head stays inactive')
+  assert.ok(ui.$('.bt-live-page > .bt-live-route:not([data-active]) .bt-plg-sub-head'), 'retained MCP services route remains hidden without data-active')
+  assert.ok(ui.$('.bt-live-back'), 'trail Back button stays rendered for bare routed connector detail')
+  await ui.click('.bt-live-back')
+  assert.equal(ui.$('.bt-live-page').dataset.page, 'plugins')
+  assert.ok(findButton('Open Connectors') >= 0, 'Back restores the MCP services subview')
 })
 
 test('typing over a page covers it with what was found, and Escape gives the page back before it closes', async () => {
@@ -702,6 +773,24 @@ test('a page opens in the list and its links stay there', async () => {
   assert.equal(ui.$('.bt-live .bt-create-card'), null)
   await ui.click('.bt-live-head')
   assert.equal(ui.$('.bt-live-page'), null, 'the same row folds it away')
+})
+
+test('Back from a newly created group shows a fresh group list', async () => {
+  const writer = { ...chief, id: 'writer', name: 'Writer' }
+  const room = { id: 'new-group', name: 'New group', admin: chief.id, members: [chief.id, writer.id] }
+  const ui = await open({
+    roster: makeRoster({ bots: [chief, writer], byId: { chief, writer }, roomsById: { [room.id]: room } }),
+    more: { createRoom: async () => room },
+  })
+  await ui.type('Group chats')
+  await ui.wait(220)
+  await ui.click('[data-tour="new-group"]')
+  await ui.click('.bt-ng [role="radio"]')
+  await ui.click('.bt-ng [role="checkbox"]')
+  await ui.click('.bt-ng .bt-send')
+  await ui.click('.bt-live-back')
+  assert.equal(ui.$('.bt-ng'), null)
+  assert.equal(ui.$('[data-tour="new-group"]')?.disabled, false)
 })
 
 test('one refused batch leaves the others saved', async () => {

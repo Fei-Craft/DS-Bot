@@ -28,6 +28,7 @@ const fixture = await build({
       function PopupFixture() {
         const dialogRef = useRef(null)
         const [tour, setTour] = useState(null)
+        const [guidePage, setGuidePage] = useState('general')
         const [prefs, setPrefs] = useState({ enterToSend: true })
         const [writes, setWrites] = useState([])
         const [workspace, setWorkspace] = useState('/alpha')
@@ -44,7 +45,8 @@ const fixture = await build({
         return h('div', { className: 'bt-ui-dialog-mask', 'data-bt-dialog-mask': '', 'data-variant': 'console', 'data-layer': 'CONSOLE' },
           h('div', { className: 'bt-ui-dialog bt-settings', 'data-variant': 'console', ref: dialogRef },
             h('main', { className: 'bt-settings-main' },
-              h('button', { onClick: () => setTour({ mode: 'general', nonce: 1 }) }, 'Open General guide'),
+              h('button', { onClick: () => { setGuidePage('model-defaults'); setTour({ mode: 'model-defaults', nonce: 1 }) } }, 'Open Model Defaults guide'),
+              h('button', { onClick: () => { setGuidePage('general'); setTour({ mode: 'general', nonce: 2 }) } }, 'Open General guide'),
               h('div', { className: 'bt-set-row', 'data-tour': 'default-model' },
                 h(ModelMenu, { bot: { id: 'new-bots', name: 'New Bots', model: prefs.defaultBotModel }, roster, actions, run, wide: true, withEfforts: false, fallbackModel: roster.defaultModel,
                   onPick: ref => run(actions.setPrefs({ defaultBotModel: ref })) })),
@@ -54,7 +56,7 @@ const fixture = await build({
               h('output', { id: 'prefs' }, JSON.stringify(prefs)),
               h('output', { id: 'writes' }, JSON.stringify(writes)),
               h('output', { id: 'workspace' }, workspace)),
-            h(SettingsTour, { tour, currentPage: 'general', dialogRef, onNavigate: () => {}, onDismiss: () => setTour(null) })))
+            h(SettingsTour, { tour, currentPage: guidePage, dialogRef, onNavigate: () => {}, onDismiss: () => setTour(null) })))
       }
       function Fixture() {
         const dialogRef = useRef(null)
@@ -110,6 +112,7 @@ const fixture = await build({
       }
       function ScrollAndPhoneFixture() {
         const dialogRef = useRef(null)
+        const [page, setPage] = useState('overview')
         const [tour, setTour] = useState(null)
         const [advancedOpen, setAdvancedOpen] = useState(false)
         const [openedPage, setOpenedPage] = useState('')
@@ -148,7 +151,7 @@ const fixture = await build({
                         h('button', { id: 'adv-memory', type: 'button', role: 'switch', 'aria-checked': toggled, onClick: () => setToggled(v => !v) }, 'Bring up related memory')) : null))),
                 h('output', { id: 'opened-page' }, openedPage),
                 h('output', { id: 'adv-toggled' }, String(toggled)))),
-            h(SettingsTour, { tour, currentPage: 'overview', dialogRef, onNavigate: () => {}, onDismiss: () => setTour(null) })))
+            h(SettingsTour, { tour, currentPage: page, dialogRef, onNavigate: setPage, onDismiss: () => setTour(null) })))
       }
       const mode = document.getElementById('root').dataset.fixture
       createRoot(document.getElementById('root')).render(h(mode === 'popups' ? PopupFixture : mode === 'scroll-phone' ? ScrollAndPhoneFixture : Fixture))
@@ -176,7 +179,7 @@ test('Settings guide allows saving through owned model and workspace popups', as
           try {
             await page.setContent(`<style>${botOwnCss(UI_CSS + SHELL_CSS)} *{animation:none!important;transition:none!important}</style><div id="root" data-fixture="popups"></div>`)
             await page.addScriptTag({ content: fixture.outputFiles[0].text })
-            await page.getByRole('button', { name: 'Open General guide', exact: true }).click()
+            await page.getByRole('button', { name: 'Open Model Defaults guide', exact: true }).click()
             await page.locator('.bt-tour-layer[data-tour-step="default-model"] .bt-tour-spot').waitFor()
             const open = async target => {
               const trigger = page.locator(`[data-tour="${target}"] .bt-model-trigger`)
@@ -210,8 +213,8 @@ test('Settings guide allows saving through owned model and workspace popups', as
             await choose('Beta', 'default-model')
             assert.equal(JSON.parse(await page.locator('#prefs').textContent()).defaultBotModel, 'official/beta')
             assert.deepEqual(JSON.parse(await page.locator('#writes').textContent()), [{ defaultBotModel: 'official/beta' }])
-            await page.getByRole('button', { name: 'Next', exact: true }).click()
-            await page.getByRole('button', { name: 'Next', exact: true }).click()
+            await page.getByRole('button', { name: 'Done', exact: true }).click()
+            await page.getByRole('button', { name: 'Open General guide', exact: true }).click()
             await page.locator('.bt-tour-layer[data-tour-step="locations"] .bt-tour-spot').waitFor()
             await open('locations')
             await choose(/^Beta workspace/, 'locations')
@@ -533,7 +536,7 @@ test('Settings guide handles phone ov-list fallback, breakpoint inert resync, an
         await shortDesk.setContent(`<style>${botOwnCss(UI_CSS + SHELL_CSS)} ${respCss} *{animation:none!important;transition:none!important}</style><div id="root" data-fixture="scroll-phone"></div>`)
         await shortDesk.addScriptTag({ content: fixture.outputFiles[0].text })
         await shortDesk.locator('#start-general').click()
-        await shortDesk.locator('.bt-tour-dot').nth(3).click()
+        await shortDesk.locator('.bt-tour-dot').last().click()
         await shortDesk.locator('.bt-tour-layer[data-tour-step="advanced"] .bt-tour-spot').waitFor()
         await shortDesk.locator('#adv-toggle').focus()
         await shortDesk.keyboard.press('Enter')
@@ -622,7 +625,7 @@ test('Settings guide handles phone ov-list fallback, breakpoint inert resync, an
         await page.setContent(`<style>${botOwnCss(UI_CSS + SHELL_CSS)} ${respCss} ${collapseCss}</style><div id="root" data-fixture="scroll-phone"></div>`)
         await page.addScriptTag({ content: fixture.outputFiles[0].text })
         await page.locator('#start-general').click()
-        await page.locator('.bt-tour-dot').nth(3).click()
+        await page.locator('.bt-tour-dot').last().click()
         await page.locator('.bt-tour-layer[data-tour-step="advanced"] .bt-tour-spot').waitFor()
         // Wait past initial 580ms settleTimer so only live ResizeObserver/transitionend can update the cutout.
         await page.waitForTimeout(650)

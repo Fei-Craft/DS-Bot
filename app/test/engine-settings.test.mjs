@@ -46,10 +46,11 @@ const entryCode = `
     applyEngineSettingsPlugin,
     preloadEngineSettingsChunk,
     registerEngineSettingsPlugin,
-    useDshSettingsBridge,
   } from './ui/src/engine-settings-bridge.js'
+  export { useDshSettingsBridge } from './ui/src/engine-settings-hook.js'
   export { createPluginRuntime } from './ui/src/plugin-runtime.js'
   export { createSlotRegistry, SETTINGS_SECTION_SLOT } from './ui/src/slots.js'
+  export { ExtensionDetail, ExtensionSettings } from '../ds-bot/src/client/extension-detail.js'
   export { ensureLocale, installLocale, t } from '../ds-bot/src/client/i18n.js'
 `
 
@@ -438,7 +439,22 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', zh: '语音输入' }, 'zh'), '语音输入')
   assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', zh: '语音输入' }, 'zh-TW'), '語音輸入')
 
-  const harness = createHarness(mod.PluginsSettingsPage, { readOnly: false })
+  const extensionTargets = []
+  const openedDestinations = []
+  const harness = createHarness(mod.PluginsSettingsPage, {
+    readOnly: false,
+    detailComponents: { ExtensionDetail: mod.ExtensionDetail, ExtensionSettings: mod.ExtensionSettings },
+    openExtensionSettings: dest => openedDestinations.push(dest),
+    extensionSettings: target => {
+      extensionTargets.push(target)
+      return target.packageName === 'community-weather'
+        ? [
+          { kind: 'bundle', id: 'weather-config', label: 'Forecast options' },
+          { kind: 'section', id: 'weather-section', label: 'Weather alerts', destination: { page: 'dsh', id: 'weather:dsh-row-alerts', anchor: 'dsh-row-alerts' } },
+        ] : []
+    },
+    renderExtensionSetting: entry => entry.id === 'weather-config' ? 'Fixture weather settings' : null,
+  })
   harness.render()
   await new Promise(resolve => setTimeout(resolve, 15))
   const loaded = harness.render()
@@ -493,6 +509,21 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   // Community plugin shows validated SVG <img> icon and two-step danger remove confirmation.
   const weatherRow = findAll(loaded, n => n.props?.['data-plugin-bundle'] === 'community-weather')[0]
   assert.ok(weatherRow)
+  const detailsButton = findAll(weatherRow, n => n.type === 'button' && textOf(n) === 'Weather')[0]
+  assert.ok(detailsButton, 'an installed bundle opens its detail by display name')
+  detailsButton.props.onClick()
+  let detail = harness.render()
+  assert.ok(findAll(detail, n => n.props?.['data-extension-detail'] === 'community-weather').length)
+  assert.equal(extensionTargets.at(-1).packageName, 'community-weather', 'safe host inventory carries only a bundle name')
+  findAll(detail, n => n.type === 'button' && textOf(n) === 'Settings')[0].props.onClick()
+  detail = harness.render()
+  assert.match(textOf(detail), /Fixture weather settings/)
+  const openWeatherBtn = findAll(detail, n => n.type === 'button' && textOf(n) === 'Open settings')[0]
+  assert.ok(openWeatherBtn, 'destination-backed section entry renders Open settings navigation button')
+  openWeatherBtn.props.onClick()
+  assert.deepEqual(openedDestinations, [{ page: 'dsh', id: 'weather:dsh-row-alerts', anchor: 'dsh-row-alerts' }])
+  findAll(detail, n => n.type === 'button' && textOf(n) === 'Back to plugins')[0].props.onClick()
+  harness.render()
   const weatherImgs = findAll(weatherRow, n => n.type === 'img')
   assert.equal(weatherImgs.length, 1)
   assert.equal(weatherImgs[0].props.src, svgIcon)
@@ -3188,4 +3219,70 @@ test('applyEngineSettingsPlugin returns a disposer that clears registeredEngineL
   assert.equal(slots.list(mod.SETTINGS_SECTION_SLOT).length, 0)
   await mod.preloadEngineSettingsChunk()
   assert.equal(preloadCalls, 0, 'disposed lazy wrappers are cleared and not invoked on subsequent preload')
+})
+
+test('PluginsSettingsPage clears bundleDetail on removeBundle so reinstalling does not jump into detail view', async () => {
+  let installed = true
+  const bundleRow = () => ({
+    name: '@third/demo-bundle',
+    version: '1.0.0',
+    installed,
+    enabled: installed,
+    removable: true,
+    official: false,
+    rows: [],
+  })
+  const { mod } = loadMod(async (endpoint) => {
+    if (endpoint === 'engine-plugins-list') return { available: true, bundles: installed ? [bundleRow()] : [], plugins: [] }
+    if (endpoint === 'engine-settings-list') return { available: true, namespaces: [] }
+    if (endpoint === 'engine-plugins-remove') { installed = false; return { ok: true } }
+    if (endpoint === 'engine-plugins-install') { installed = true; return { ok: true } }
+    return {}
+  })
+  mod.engineCaches.plugins = null
+  mod.engineCaches.settings = null
+  const harness = createHarness(mod.PluginsSettingsPage)
+  const props = {
+    runtime: mod.createPluginRuntime({ slots: mod.createSlotRegistry() }),
+    readOnly: false,
+    detailComponents: {
+      ExtensionDetail: mod.ExtensionDetail,
+      ExtensionSettings: mod.ExtensionSettings,
+    },
+  }
+
+  harness.render(props)
+  await new Promise(resolve => setTimeout(resolve, 25))
+  let tree = harness.render(props)
+  const openDetailBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-plug-name-button')[0]
+  assert.ok(openDetailBtn, 'installed bundle button must be listed')
+  openDetailBtn.props.onClick()
+  tree = harness.render(props)
+  assert.ok(findAll(tree, n => n.type === 'button' && textOf(n) === 'Remove').length > 0, 'detail view must show Remove button')
+
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Remove')[0].props.onClick()
+  tree = harness.render(props)
+  const confirmBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Confirm remove')[0]
+  assert.ok(confirmBtn, 'Remove must arm Confirm remove')
+  confirmBtn.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  assert.equal(installed, false)
+  assert.equal(findAll(tree, n => n.type === 'button' && textOf(n) === 'Remove').length, 0, 'returned to list view after removal')
+
+  // Re-install the same bundle in the same PluginsSettingsPage mount: must stay on list view, not snap back into detail.
+  const addBtn = findAll(tree, n => n.type === 'button' && textOf(n).includes('Add plugin'))[0]
+  assert.ok(addBtn, 'Add plugin button must be available')
+  addBtn.props.onClick()
+  tree = harness.render(props)
+  const specInput = findAll(tree, n => n.type === 'input')[0]
+  specInput.props.onChange({ target: { value: '@third/demo-bundle' } })
+  tree = harness.render(props)
+  const installForm = findAll(tree, n => n.type === 'form' && typeof n.props?.onSubmit === 'function')[0]
+  assert.ok(installForm, 'Install form must be available')
+  installForm.props.onSubmit({ preventDefault() {} })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  assert.equal(installed, true)
+  assert.equal(findAll(tree, n => n.type === 'button' && textOf(n) === 'AI Review').length, 0, 're-installing removed bundle must not snap into ExtensionDetail')
 })

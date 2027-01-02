@@ -1810,6 +1810,7 @@ export function install(rt) {
       category: entry.category,
       about: entry.about,
       auth: entry.auth,
+      mcp: entry.custom !== undefined || Boolean(entry.remote),
       state: state_,
       ...(error !== undefined ? { error } : {}),
       // Its saved credential, if any, is not what failed: Try again signs in.

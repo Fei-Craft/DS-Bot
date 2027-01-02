@@ -2,7 +2,8 @@
 // grid of apps grouped by category, with category chips on top; the input over the page
 // finds an app by name. Connecting happens in one dialog (useConnect in connectors.js)
 // wherever it is started; an app's own view holds what can be done once it is connected.
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ExtensionDetail } from './extension-detail.js'
 import { cliSetupText, ConnectorMark, ConnectorRow, MailAccount, mailboxOf, MailCatalogRow, MailFailure, MailPending, MailRules, AddMenu, useConnect } from './connectors.js'
 import { isLocalAgentBot } from './bot-connectors.js'
 import { BotAvatar } from './mark.js'
@@ -56,6 +57,21 @@ function tileStatus(app) {
   if (app.state === 'error' || (app.state === 'off' && app.error)) return hostText(app.error || 'Could not connect')
   if (app.state === 'ready' && app.account) return app.account
   return app.about ? t(app.about) : null
+}
+
+function detailStatus(app) {
+  if (app.state === 'ready') return t('Connected')
+  if (app.state === 'connecting') return tileStatus(app) ?? t('Connecting…')
+  if (app.state === 'needs-sign-in') {
+    return app.auth?.allowlist && !app.auth.client?.id ? t('Remote MCP unavailable') : t('Sign in again')
+  }
+  if (app.state === 'needs-client') return t('This service needs an app client ID')
+  if (app.state === 'error') return hostText(app.error || 'Could not connect')
+  if (app.state === 'off') {
+    if (app.auth?.allowlist && !app.auth.client?.id) return t('Remote MCP unavailable')
+    return app.error ? hostText(app.error) : t('Not connected')
+  }
+  return t('Unavailable')
 }
 
 function AppTile({ app, connect, busy = false, onOpen, readOnly = false }) {
@@ -179,12 +195,13 @@ function routeFromView(next) {
 }
 
 // `only`: one app by itself, for the Settings input; what it takes to connect opens in place.
-export function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, only = null, onDismissTour = null, onLocalSubview = null }) {
+// `start`: the app a deep link opens straight away.
+export function ConnectorsPage({ roster, actions, start, route = null, routeStateRef = null, only = null, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const useSettingsRoute = only === null && typeof actions?.openSettings === 'function'
   const routed = route !== null && route !== ''
   const [category, setCategory] = useState('')
-  const [localView, setLocalView] = useState(null)
+  const [localView, setLocalView] = useState(() => (typeof start === 'string' && start ? { app: start } : null))
   const hasLocalSubview = !routed && only === null && localView !== null
   useEffect(() => {
     onLocalSubview?.('connectors', hasLocalSubview)
@@ -296,7 +313,8 @@ export function ConnectorsPage({ roster, actions, route = null, routeStateRef = 
   if (view?.app === 'mail') return h(Subview, { title: t('Mailbox'), onBack: back, rootRef, bare: routed }, banner, mailCard())
   const shown = view?.app ? apps.find(app => app.id === view.app) : null
   if (shown) {
-    return h(Subview, { title: shown.name, onBack: back, rootRef, bare: routed }, banner,
+    const description = shown.about ? h('p', { className: 'bt-app-about' }, t(shown.about)) : null
+    const settings = h(Fragment, null,
       h(ConnectorRow, {
         connector: shown,
         actions,
@@ -305,7 +323,19 @@ export function ConnectorsPage({ roster, actions, route = null, routeStateRef = 
         onConnect: () => connect(shown),
         onUseLocal: ({ name, url }) => enterView({ kind: 'custom', name, url }),
       }),
-      h(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run, readOnly }), dialog)
+      h(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run, readOnly }))
+    return h(Subview, { title: shown.name, onBack: back, rootRef, bare: routed }, banner,
+      shown.mcp === true ? h(ExtensionDetail, {
+        key: shown.id,
+        initialTab: shown.state === 'ready' ? 'overview' : 'settings',
+        overview: h('div', { className: 'bt-plg-detail-overview' },
+          description,
+          h('span', { className: 'bt-plg-note' }, detailStatus(shown))),
+        settings,
+        review: shown.custom || shown.state !== 'off' ? { kind: 'mcp', id: shown.id } : null,
+        readOnly,
+        remote: roster?.remote === true,
+      }) : settings, dialog)
   }
   if (view === 'custom' || view?.kind === 'custom') {
     return h(Subview, { title: t('Other MCP server'), onBack: back, rootRef, bare: routed }, banner,
