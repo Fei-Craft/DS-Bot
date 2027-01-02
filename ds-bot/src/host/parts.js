@@ -11281,17 +11281,41 @@ export function install(rt) {
     }
     return roomId !== undefined && rt.isRoomMemberSelfActive?.(roomId, botId) === true
   }
-  async function clearForcedLeftovers(sessionId, message) {
+  async function clearForcedLeftovers(sessionId, message, { jobIds, approvalIds } = {}) {
     try {
-      if (sessionId !== undefined) await rt.stopSessionJobs?.(sessionId, 'forced new part')
+      if (sessionId !== undefined) {
+        if (jobIds === undefined) await rt.stopSessionJobs?.(sessionId, 'forced new part')
+        else if (jobIds.size > 0) await rt.stopSessionJobs?.(sessionId, 'forced new part', { jobIds })
+      }
     } catch {
       throw forceStopFailed(message)
     }
-    if (sessionId !== undefined) rt.cancelApprovals?.(sessionId)
+    if (sessionId !== undefined) {
+      if (approvalIds === undefined) rt.cancelApprovals?.(sessionId)
+      else if (approvalIds.size > 0) rt.cancelApprovals?.(sessionId, { approvalIds })
+    }
   }
 
   async function stopPrivateChatForForce(agent, botId, targetId) {
     const message = 'The chat could not be stopped before a forced new part'
+    const snapshotJobIds = new Set(
+      (typeof targetId === 'string' ? (rt.runningJobs?.(targetId) ?? []) : [])
+        .map(job => job?.id)
+        .filter(id => typeof id === 'string' && id !== ''),
+    )
+    const snapshotApprovalIds = new Set(
+      typeof targetId === 'string'
+        ? (rt.approvalsView?.() ?? [])
+          .filter((item) => {
+            const raw = rt.approvalById?.(item.id)
+            return raw?.lineageSessionIds?.includes(targetId) === true
+              || item.sessionId === targetId
+              || item.ownerSessionId === targetId
+          })
+          .map(item => item.id)
+          .filter(id => typeof id === 'string' && id !== '')
+        : [],
+    )
     const chatStoppable = rt.live?.get(targetId)?.turn !== undefined || rt.hasSubagents?.(targetId) === true
     let stopped = false
     if (chatStoppable) {
@@ -11303,13 +11327,18 @@ export function install(rt) {
       if (!stopped && forceTargetStillBlocking(targetId)) throw forceStopFailed(message)
     }
     // A live turn belongs to stopChat's own cancel. Only an untracked running
-    // agent (no rt.live entry) is cancelled here, and clearForcedLeftovers only
-    // runs when stopChat did not already perform a scoped stop.
+    // agent (no rt.live entry) is cancelled here, and unscoped leftover sweeps
+    // only run when stopChat did not already perform a scoped stop. Because
+    // stopChat does not stop chat-owned background jobs or pending approvals,
+    // stop the pre-stop snapshotted IDs while leaving any post-snapshot work
+    // untouched for the final activity check to catch.
     const liveTurn = typeof targetId === 'string' && rt.live?.get(targetId)?.turn !== undefined
     const untrackedRunning = agent !== undefined && !isAgentIdle(agent) && !liveTurn
     if (untrackedRunning) agent.cancel?.({ kind: 'user' })
     if (!chatStoppable || (!stopped && untrackedRunning)) {
       await clearForcedLeftovers(targetId, message)
+    } else if (snapshotJobIds.size > 0 || snapshotApprovalIds.size > 0) {
+      await clearForcedLeftovers(targetId, message, { jobIds: snapshotJobIds, approvalIds: snapshotApprovalIds })
     }
   }
 

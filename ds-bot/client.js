@@ -87881,6 +87881,9 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions, dataAt
     }, ACCOUNT_MODELS_WAIT_MS);
     return () => clearTimeout(timer3);
   }, [joining, signedIn, listed]);
+  (0, import_react71.useEffect)(() => {
+    if (!current2) setConfirmingForce(false);
+  }, [current2]);
   const mergedRepeat = Number.isInteger(data.repeatCount) && data.repeatCount > 1 ? data.repeatCount : 1;
   const repeatBadge = renderRepeatBadge(mergedRepeat);
   const settled = () => (0, import_react71.createElement)(
@@ -87890,10 +87893,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions, dataAt
     reason ? (0, import_react71.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, reason) : null,
     (0, import_react71.createElement)(TechnicalDetails, { facts: facts2 })
   );
-  if (!current2) {
-    if (confirmingForce) setConfirmingForce(false);
-    return settled();
-  }
+  if (!current2) return settled();
   const official = provider === OFFICIAL;
   const canSignIn = typeof actions.signIn === "function" && actions.canSignIn?.() === true;
   const keyHere = typeof actions.setProviderKey === "function" && provider !== void 0;
@@ -88115,11 +88115,13 @@ function GroupFailureEvent({ reply, bot, room: room2, actions, latestFailure = f
   const canRecover = !done && groupFailureApplies({ room: room2, bot, reply, latestFailure }) && typeof actions?.groupNewPart === "function";
   const showConfirmation = canRecover && confirming;
   const showError = canRecover && error !== "";
-  if (!canRecover) {
-    if (confirming) setConfirming(false);
-    if (error !== "") setError("");
-    if (errorCode !== "") setErrorCode("");
-  }
+  (0, import_react71.useEffect)(() => {
+    if (!canRecover) {
+      setConfirming(false);
+      setError("");
+      setErrorCode("");
+    }
+  }, [canRecover]);
   const start = (force) => {
     if (!canRecover || busy !== null) return;
     setBusy(force ? "force" : "part");

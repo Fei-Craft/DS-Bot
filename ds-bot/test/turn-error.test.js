@@ -1160,7 +1160,7 @@ test('removing a running local agent profile reads in Chinese on the desktop car
     assert.deepEqual(reasonOf(tree), ['Antigravity 已停止：运行中移除了本地 Agent 配置'])
     assert.ok(side.tech(tree).includes(raw), 'Technical details keeps the verbatim English host message')
     assert.deepEqual(reasonOf(cell({ code: 'LOCAL_AGENT_MISSING', message: 'Unknown local agent acp-x' }).render()), [])
-    scope = ''
+    scope = 'group-missing-zh'
     cursor = 0
     const group = expand(GroupFailureEvent({ reply: { kind: 'failed', code: 'LOCAL_AGENT_MISSING', text: raw }, bot: { id: 'chief', name: 'Chief' } }))
     assert.deepEqual(reasonOf(group), ['Antigravity 已停止：运行中移除了本地 Agent 配置'])

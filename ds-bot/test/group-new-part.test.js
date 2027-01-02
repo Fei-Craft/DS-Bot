@@ -2436,3 +2436,58 @@ test('private-chat force recoverNewPart serializes concurrent calls and fences p
   host2.rt.live.delete(dm2)
   void dmAgent
 })
+
+test('private-chat force recoverNewPart stops pre-existing chat-owned background jobs without killing post-snapshot jobs', async (t) => {
+  // 1. Live turn + pre-existing background job: stopChat stops the turn and scoped stopSessionJobs
+  //    kills the snapshotted job so force recovery opens a fresh part instead of stop-unconfirmed.
+  const host = openGroupHost(t)
+  const dmId = host.rt.chatOf('b2')
+  const dmAgent = host.agents.get(dmId)
+  const running = new Set(['job-pre'])
+  const stopJobCalls = []
+  dmAgent.status = 'running'
+  host.rt.live.set(dmId, { turn: 1, since: Date.now() })
+  host.rt.runningJobs = sid => (sid === dmId ? [...running].map(id => ({ id })) : [])
+  host.rt.stopChat = async () => {
+    host.rt.live.delete(dmId)
+    dmAgent.status = 'idle'
+    return true
+  }
+  host.rt.stopSessionJobs = async (sid, reason, opts) => {
+    stopJobCalls.push({ sid, reason, jobIds: opts?.jobIds ? [...opts.jobIds] : undefined })
+    for (const id of opts?.jobIds ?? [...running]) running.delete(id)
+    return true
+  }
+  const moved = await host.rt.recoverNewPart('b2', dmId, { manual: true, clean: true, force: true })
+  assert.match(moved.sessionId, /^fresh-/)
+  assert.deepEqual(stopJobCalls, [{ sid: dmId, reason: 'forced new part', jobIds: ['job-pre'] }])
+  assert.equal(running.size, 0)
+
+  // 2. Live turn + pre-existing job-pre + post-snapshot job-post started during stopChat:
+  //    only job-pre is killed; job-post survives and triggers bot/stop-unconfirmed.
+  const host2 = openGroupHost(t)
+  const dm2 = host2.rt.chatOf('b2')
+  const dmAgent2 = host2.agents.get(dm2)
+  const running2 = new Set(['job-pre'])
+  const stopJobCalls2 = []
+  dmAgent2.status = 'running'
+  host2.rt.live.set(dm2, { turn: 1, since: Date.now() })
+  host2.rt.runningJobs = sid => (sid === dm2 ? [...running2].map(id => ({ id })) : [])
+  host2.rt.stopChat = async () => {
+    host2.rt.live.delete(dm2)
+    dmAgent2.status = 'idle'
+    running2.add('job-post')
+    return true
+  }
+  host2.rt.stopSessionJobs = async (sid, reason, opts) => {
+    stopJobCalls2.push({ sid, reason, jobIds: opts?.jobIds ? [...opts.jobIds] : undefined })
+    for (const id of opts?.jobIds ?? [...running2]) running2.delete(id)
+    return true
+  }
+  await assert.rejects(
+    host2.rt.recoverNewPart('b2', dm2, { manual: true, clean: true, force: true }),
+    err => err?.code === 'bot/stop-unconfirmed',
+  )
+  assert.deepEqual(stopJobCalls2, [{ sid: dm2, reason: 'forced new part', jobIds: ['job-pre'] }])
+  assert.deepEqual([...running2], ['job-post'], 'job started after pre-stop snapshot must not be killed')
+})

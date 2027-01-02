@@ -305,16 +305,16 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions,
     const timer = setTimeout(() => { setJoining(null); actions.showDetails?.(sessionId) }, ACCOUNT_MODELS_WAIT_MS)
     return () => clearTimeout(timer)
   }, [joining, signedIn, listed])
+  useEffect(() => {
+    if (!current) setConfirmingForce(false)
+  }, [current])
   const mergedRepeat = Number.isInteger(data.repeatCount) && data.repeatCount > 1 ? data.repeatCount : 1
   const repeatBadge = renderRepeatBadge(mergedRepeat)
   const settled = () => h('div', { className: 'bt-fail', 'data-settled': '', role: 'status', ...dataAttrs },
     h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text), repeatBadge),
     reason ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, reason) : null,
     h(TechnicalDetails, { facts }))
-  if (!current) {
-    if (confirmingForce) setConfirmingForce(false)
-    return settled()
-  }
+  if (!current) return settled()
   const official = provider === OFFICIAL
   const canSignIn = typeof actions.signIn === 'function' && actions.canSignIn?.() === true
   const keyHere = typeof actions.setProviderKey === 'function' && provider !== undefined
@@ -524,11 +524,13 @@ export function GroupFailureEvent({ reply, bot, room, actions, latestFailure = f
     && typeof actions?.groupNewPart === 'function'
   const showConfirmation = canRecover && confirming
   const showError = canRecover && error !== ''
-  if (!canRecover) {
-    if (confirming) setConfirming(false)
-    if (error !== '') setError('')
-    if (errorCode !== '') setErrorCode('')
-  }
+  useEffect(() => {
+    if (!canRecover) {
+      setConfirming(false)
+      setError('')
+      setErrorCode('')
+    }
+  }, [canRecover])
   const start = (force) => {
     if (!canRecover || busy !== null) return
     setBusy(force ? 'force' : 'part')
