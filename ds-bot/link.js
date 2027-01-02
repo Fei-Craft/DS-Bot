@@ -4004,6 +4004,409 @@ function randomId() {
   return globalThis.crypto.randomUUID();
 }
 
+// src/local-host.ts
+var SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+var STRICT_IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/;
+var IPV6_CHARS_RE = /^[0-9a-f:.]+$/;
+var ULA_IPV6_RE = /^f[cd][0-9a-f]{2}:/;
+var MAPPED_IPV6_RE = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/;
+var COMPAT_LOOPBACK_IPV6_RE = /^::7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
+var INVALID_RAW_HOST_RE = /[\s/@?#\u0000-\u001f\u007f]/;
+function extractMappedIpv4(ipv6) {
+  const match = MAPPED_IPV6_RE.exec(ipv6);
+  if (match === null) return void 0;
+  const hi = Number.parseInt(match[1], 16);
+  const lo = Number.parseInt(match[2], 16);
+  return [hi >> 8 & 255, hi & 255, lo >> 8 & 255, lo & 255];
+}
+function isLocalIpv4(ipv4) {
+  const [a, b] = ipv4;
+  return a === 10 || a === 127 || a === 192 && b === 168 || a === 172 && b >= 16 && b <= 31 || a === 169 && b === 254 || a === 100 && b >= 64 && b <= 127;
+}
+function extractRawHost(hostOrUrl) {
+  if (typeof hostOrUrl !== "string" || hostOrUrl.length === 0) return void 0;
+  if (SCHEME_RE.test(hostOrUrl)) {
+    try {
+      const parsed = new URL(hostOrUrl);
+      return parsed.hostname.length > 0 ? parsed.hostname : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  if (INVALID_RAW_HOST_RE.test(hostOrUrl)) return void 0;
+  return hostOrUrl;
+}
+function normalizeHost(hostOrUrl) {
+  const raw = extractRawHost(hostOrUrl);
+  if (raw === void 0) return "";
+  const lower = raw.toLowerCase();
+  const hasOpen = lower.startsWith("[");
+  const hasClose = lower.endsWith("]");
+  if (hasOpen !== hasClose) return "";
+  const stripped = hasOpen ? lower.slice(1, -1) : lower;
+  if (stripped.length === 0 || stripped.includes("[") || stripped.includes("]")) return "";
+  return stripped;
+}
+function parseStrictIpv4(host) {
+  const parts = host.split(".");
+  if (parts.length !== 4) return void 0;
+  const octets = [];
+  for (const part of parts) {
+    if (!STRICT_IPV4_OCTET_RE.test(part)) return void 0;
+    const value = Number(part);
+    if (value < 0 || value > 255) return void 0;
+    octets.push(value);
+  }
+  return [octets[0], octets[1], octets[2], octets[3]];
+}
+function canonicalizeIpv6(host) {
+  if (!host.includes(":") || !IPV6_CHARS_RE.test(host)) return void 0;
+  try {
+    const parsed = new URL(`http://[${host}]`);
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname.startsWith("[") || !hostname.endsWith("]")) return void 0;
+    return hostname.slice(1, -1);
+  } catch {
+    return void 0;
+  }
+}
+function isLoopbackHost(hostOrUrl) {
+  const host = normalizeHost(hostOrUrl);
+  if (host.length === 0) return false;
+  if (host === "localhost") return true;
+  const ipv6 = canonicalizeIpv6(host);
+  if (ipv6 !== void 0) {
+    if (ipv6 === "::1" || COMPAT_LOOPBACK_IPV6_RE.test(ipv6)) return true;
+    const mapped = extractMappedIpv4(ipv6);
+    return mapped !== void 0 && mapped[0] === 127;
+  }
+  const ipv4 = parseStrictIpv4(host);
+  return ipv4 !== void 0 && ipv4[0] === 127;
+}
+function isLoopbackOrUnspecifiedHost(hostOrUrl) {
+  const host = normalizeHost(hostOrUrl);
+  if (host.length === 0) return false;
+  if (host === "localhost" || host === "localhost." || host.endsWith(".localhost") || host.endsWith(".localhost.")) {
+    return true;
+  }
+  const ipv6 = canonicalizeIpv6(host);
+  if (ipv6 !== void 0) {
+    if (ipv6 === "::1" || ipv6 === "::" || COMPAT_LOOPBACK_IPV6_RE.test(ipv6)) return true;
+    const mapped = extractMappedIpv4(ipv6);
+    if (mapped === void 0) return false;
+    return mapped[0] === 127 || mapped[0] === 0 && mapped[1] === 0 && mapped[2] === 0 && mapped[3] === 0;
+  }
+  const ipv4 = parseStrictIpv4(host);
+  if (ipv4 === void 0) return false;
+  return ipv4[0] === 127 || ipv4[0] === 0 && ipv4[1] === 0 && ipv4[2] === 0 && ipv4[3] === 0;
+}
+function isTailscaleCgnatHost(hostOrUrl) {
+  const host = normalizeHost(hostOrUrl);
+  if (host.length === 0) return false;
+  const ipv6 = canonicalizeIpv6(host);
+  const ipv4 = ipv6 !== void 0 ? extractMappedIpv4(ipv6) : parseStrictIpv4(host);
+  return ipv4 !== void 0 && ipv4[0] === 100 && ipv4[1] >= 64 && ipv4[1] <= 127;
+}
+function isLocalRelayHost(hostOrUrl) {
+  const host = normalizeHost(hostOrUrl);
+  if (host.length === 0) return false;
+  if (host === "localhost") return true;
+  const ipv6 = canonicalizeIpv6(host);
+  if (ipv6 !== void 0) {
+    return ipv6 === "::1" || ULA_IPV6_RE.test(ipv6);
+  }
+  const ipv4 = parseStrictIpv4(host);
+  return ipv4 !== void 0 && isLocalIpv4(ipv4);
+}
+function classifyHostScope(hostOrUrl) {
+  if (isLoopbackOrUnspecifiedHost(hostOrUrl)) return "loopback";
+  if (isTailscaleCgnatHost(hostOrUrl)) return "vpn";
+  if (isLocalRelayHost(hostOrUrl)) return "lan";
+  const host = normalizeHost(hostOrUrl);
+  const ipv6 = host.length > 0 ? canonicalizeIpv6(host) : void 0;
+  const mapped = ipv6 !== void 0 ? extractMappedIpv4(ipv6) : void 0;
+  if (mapped !== void 0 && isLocalIpv4(mapped)) return "lan";
+  return "wan";
+}
+
+// src/channels.ts
+function isWsLinkDial(dial) {
+  return dial.driver === "ws-link" && typeof dial.url === "string";
+}
+var MAX_HOST_CHANNELS = 12;
+var MAX_CHANNEL_DESCRIPTOR_BYTES = 2048;
+var CHANNEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+var CHANNEL_DRIVER_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+var LEGACY_CHANNEL_ID = "legacy-primary";
+var CHANNEL_SCOPES = /* @__PURE__ */ new Set(["loopback", "lan", "vpn", "wan", "local-radio"]);
+var CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+var FORBIDDEN_PARAM_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var MAX_TYPE_LENGTH = 64;
+var MAX_LABEL_LENGTH = 80;
+var MAX_TIMEOUT_MS = 12e4;
+var MIN_TIMEOUT_MS = 100;
+var ClientChannelRegistry = class {
+  drivers = /* @__PURE__ */ new Map();
+  register(driver) {
+    const id = driver.driverId;
+    if (typeof id !== "string" || !CHANNEL_DRIVER_RE.test(id)) {
+      throw new Error(`Invalid channel driver id: ${String(id)}`);
+    }
+    this.drivers.set(id, driver);
+    return () => {
+      if (this.drivers.get(id) === driver) this.drivers.delete(id);
+    };
+  }
+  unregister(driverId) {
+    return this.drivers.delete(driverId);
+  }
+  get(driverId) {
+    return this.drivers.get(driverId);
+  }
+  list() {
+    return [...this.drivers.values()];
+  }
+};
+function isChannelNetworkScope(value) {
+  return typeof value === "string" && CHANNEL_SCOPES.has(value);
+}
+function validateWsChannelUrl(rawUrl, options = {}) {
+  if (typeof rawUrl !== "string" || rawUrl.length === 0 || rawUrl !== rawUrl.trim() || CONTROL_CHARS_RE.test(rawUrl)) {
+    return "Channel URL must be a non-empty string without leading/trailing whitespace or control characters.";
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return "Channel URL is malformed.";
+  }
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+    return "Channel URL must use ws: or wss:.";
+  }
+  if (parsed.host.length === 0) {
+    return "Channel URL has no host.";
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return "Channel URL must not contain embedded credentials.";
+  }
+  if (options.allowLoopback === false && isLoopbackOrUnspecifiedHost(parsed.hostname)) {
+    return "Loopback addresses are not allowed for this channel.";
+  }
+  return null;
+}
+function sanitizeChannelDialSpec(rawDial, expectedDriver, options = {}) {
+  if (typeof rawDial !== "object" || rawDial === null || Array.isArray(rawDial)) return null;
+  const dial = rawDial;
+  if (dial.driver !== expectedDriver) return null;
+  if (expectedDriver === "ws-link") {
+    if (validateWsChannelUrl(dial.url, options) !== null) return null;
+    if (dial.requiresVpnInterface !== void 0 && typeof dial.requiresVpnInterface !== "boolean") return null;
+    return {
+      driver: "ws-link",
+      url: dial.url,
+      ...dial.requiresVpnInterface !== void 0 ? { requiresVpnInterface: dial.requiresVpnInterface } : {}
+    };
+  }
+  if (typeof dial.params !== "object" || dial.params === null || Array.isArray(dial.params)) return null;
+  const cleanParams = {};
+  for (const [key, value] of Object.entries(dial.params)) {
+    if (key.length === 0 || key.length > 64 || CONTROL_CHARS_RE.test(key) || FORBIDDEN_PARAM_KEYS.has(key)) {
+      return null;
+    }
+    if (typeof value === "string") {
+      if (CONTROL_CHARS_RE.test(value)) return null;
+      cleanParams[key] = value;
+    } else if (typeof value === "number") {
+      if (!Number.isFinite(value)) return null;
+      cleanParams[key] = value;
+    } else if (typeof value === "boolean") {
+      cleanParams[key] = value;
+    } else {
+      return null;
+    }
+  }
+  return { driver: expectedDriver, params: cleanParams };
+}
+function sanitizeChannelDescriptor(raw, options = {}) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const obj = raw;
+  if (typeof obj.id !== "string" || !CHANNEL_ID_RE.test(obj.id)) return null;
+  if (typeof obj.type !== "string" || obj.type.length === 0 || obj.type.length > MAX_TYPE_LENGTH || CONTROL_CHARS_RE.test(obj.type) || obj.type.trim() !== obj.type) {
+    return null;
+  }
+  if (typeof obj.label !== "string" || CONTROL_CHARS_RE.test(obj.label)) return null;
+  const label = obj.label.trim();
+  if (label.length === 0 || label.length > MAX_LABEL_LENGTH) return null;
+  if (typeof obj.priority !== "number" || !Number.isFinite(obj.priority)) return null;
+  const priority = Math.trunc(obj.priority);
+  if (typeof obj.enabled !== "boolean") return null;
+  if (typeof obj.driver !== "string" || !CHANNEL_DRIVER_RE.test(obj.driver)) return null;
+  if (!isChannelNetworkScope(obj.scope)) return null;
+  const isPlugin = options.fromHostPlugin === true || obj.type.toLowerCase().startsWith("plugin:");
+  const allowLoopback = isPlugin ? false : options.allowLoopback ?? true;
+  if (!allowLoopback && obj.scope === "loopback") return null;
+  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback });
+  if (dial === null) return null;
+  let capabilities;
+  if (obj.capabilities !== void 0) {
+    if (typeof obj.capabilities !== "object" || obj.capabilities === null || Array.isArray(obj.capabilities)) return null;
+    const rawCaps = obj.capabilities;
+    const cleanCaps = {};
+    if (rawCaps.webRemote !== void 0) {
+      if (typeof rawCaps.webRemote !== "boolean") return null;
+      cleanCaps.webRemote = rawCaps.webRemote;
+    }
+    if (rawCaps.binary !== void 0) {
+      if (typeof rawCaps.binary !== "boolean") return null;
+      cleanCaps.binary = rawCaps.binary;
+    }
+    if (rawCaps.cloudAuth !== void 0) {
+      if (typeof rawCaps.cloudAuth !== "boolean") return null;
+      cleanCaps.cloudAuth = rawCaps.cloudAuth;
+    }
+    if (Object.keys(cleanCaps).length > 0) capabilities = cleanCaps;
+  }
+  let hostOnline;
+  if (obj.hostOnline !== void 0) {
+    if (typeof obj.hostOnline !== "boolean") return null;
+    hostOnline = obj.hostOnline;
+  }
+  let timeoutMs;
+  if (obj.timeoutMs !== void 0) {
+    if (typeof obj.timeoutMs !== "number" || !Number.isSafeInteger(obj.timeoutMs) || obj.timeoutMs < MIN_TIMEOUT_MS || obj.timeoutMs > MAX_TIMEOUT_MS) {
+      return null;
+    }
+    timeoutMs = obj.timeoutMs;
+  }
+  const cleaned = {
+    id: obj.id,
+    type: obj.type,
+    label,
+    priority,
+    enabled: obj.enabled,
+    driver: obj.driver,
+    scope: obj.scope,
+    dial,
+    ...capabilities !== void 0 ? { capabilities } : {},
+    ...hostOnline !== void 0 ? { hostOnline } : {},
+    ...timeoutMs !== void 0 ? { timeoutMs } : {}
+  };
+  if (utf8ByteLength(JSON.stringify(cleaned)) > MAX_CHANNEL_DESCRIPTOR_BYTES) return null;
+  return cleaned;
+}
+function sanitizeChannelDescriptors(list, options = {}) {
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of list) {
+    if (result.length >= MAX_HOST_CHANNELS) break;
+    const cleaned = sanitizeChannelDescriptor(item, options);
+    if (cleaned === null || seen.has(cleaned.id)) continue;
+    seen.add(cleaned.id);
+    result.push(cleaned);
+  }
+  return result;
+}
+function synthesizeLegacyChannel(serverUrl) {
+  const scope = classifyHostScope(serverUrl);
+  const label = scope === "loopback" ? "Local loopback" : scope === "lan" ? "Local network" : scope === "vpn" ? "VPN" : "Primary server";
+  return {
+    id: LEGACY_CHANNEL_ID,
+    type: "builtin:legacy",
+    label,
+    priority: 0,
+    enabled: true,
+    driver: "ws-link",
+    scope,
+    dial: { driver: "ws-link", url: serverUrl },
+    // Legacy single-server entries predate host-pushed link-channels snapshots, so Web Remote
+    // must remain allowed here (while https: + ws: mixed-content and loopback guards still apply).
+    capabilities: { binary: true, webRemote: true },
+    source: "host"
+  };
+}
+function mergeHostChannels(saved, incoming, options = {}) {
+  const sanitizedIncoming = sanitizeChannelDescriptors(incoming, options.sanitize);
+  const existing = saved.channels ?? [];
+  const localEntries = existing.filter((entry) => entry.source === "local");
+  const localIds = new Set(localEntries.map((entry) => entry.id));
+  const prevHostById = /* @__PURE__ */ new Map();
+  for (const entry of existing) {
+    if (entry.source === "host") prevHostById.set(entry.id, entry);
+  }
+  const mergedHost = [];
+  for (const desc of sanitizedIncoming) {
+    if (localIds.has(desc.id)) continue;
+    const prev = prevHostById.get(desc.id);
+    mergedHost.push({
+      ...desc,
+      source: "host",
+      ...prev?.localEnabled !== void 0 ? { localEnabled: prev.localEnabled } : {},
+      ...prev?.lastAttempt !== void 0 ? { lastAttempt: prev.lastAttempt } : {}
+    });
+  }
+  const channels = [...mergedHost, ...localEntries];
+  const liveIds = new Set(channels.map((entry) => entry.id));
+  const localChannelOrder = saved.localChannelOrder !== void 0 ? saved.localChannelOrder.filter((id) => liveIds.has(id)) : void 0;
+  const orderedEnabled = resolveOrderedChannels({
+    channels,
+    ...localChannelOrder !== void 0 ? { localChannelOrder } : {}
+  });
+  const firstEnabledWs = orderedEnabled.find(
+    (entry) => entry.dial.driver === "ws-link"
+  );
+  const nextServer = firstEnabledWs?.dial.url ?? "";
+  const nextVersion = options.version ?? saved.channelSyncVersion;
+  return {
+    server: nextServer,
+    channels,
+    ...localChannelOrder !== void 0 ? { localChannelOrder } : {},
+    ...nextVersion !== void 0 ? { channelSyncVersion: nextVersion } : {}
+  };
+}
+function compareAsciiId(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function compareDefaultChannelOrder(a, b) {
+  if (a.priority !== b.priority) return a.priority - b.priority;
+  const aLocal = a.source === "local" ? 0 : 1;
+  const bLocal = b.source === "local" ? 0 : 1;
+  if (aLocal !== bLocal) return aLocal - bLocal;
+  return compareAsciiId(a.id, b.id);
+}
+function resolveOrderedChannels(source) {
+  const rawList = source.channels !== void 0 && source.channels.length > 0 ? source.channels : typeof source.server === "string" && source.server.length > 0 ? [synthesizeLegacyChannel(source.server)] : [];
+  const enabled = rawList.filter((entry) => {
+    const localEnabled = entry.localEnabled;
+    return (localEnabled ?? entry.enabled) !== false;
+  });
+  if (source.localChannelOrder !== void 0 && source.localChannelOrder.length > 0) {
+    const orderIndex = /* @__PURE__ */ new Map();
+    for (let i = 0; i < source.localChannelOrder.length; i += 1) {
+      const id = source.localChannelOrder[i];
+      if (!orderIndex.has(id)) orderIndex.set(id, i);
+    }
+    return [...enabled].sort((a, b) => {
+      const ai = orderIndex.get(a.id);
+      const bi = orderIndex.get(b.id);
+      if (ai !== void 0 && bi !== void 0) return ai - bi;
+      if (ai !== void 0) return -1;
+      if (bi !== void 0) return 1;
+      return compareDefaultChannelOrder(a, b);
+    });
+  }
+  return [...enabled].sort(compareDefaultChannelOrder);
+}
+function hasDialableChannel(source, registry, platformOs) {
+  const ordered = resolveOrderedChannels(source);
+  for (const ch of ordered) {
+    const driver = registry.get(ch.driver);
+    if (driver === void 0) continue;
+    if (platformOs !== void 0 && !driver.supportedPlatforms.includes(platformOs)) continue;
+    if (driver.validateDescriptor(ch) === null) return true;
+  }
+  return false;
+}
+
 // src/dsh-api.ts
 var DEFAULT_DSH_SERVER = "https://dsh.r2049.cn";
 var DSH_WS_PATH = "/ws/v1/connect";
@@ -4537,11 +4940,55 @@ var KNOWN_CLOSE_REASON_CODES = /* @__PURE__ */ new Set([
   "ACCOUNT_AUTH_EXPIRED",
   "ACCOUNT_AUTH_INVALID"
 ]);
+var ACCOUNT_AUTH_CODES = /* @__PURE__ */ new Set([
+  "ACCOUNT_AUTH_REQUIRED",
+  "ACCOUNT_AUTH_EXPIRED",
+  "ACCOUNT_AUTH_INVALID"
+]);
 var ACCOUNT_AUTH_FALLBACK_MESSAGES = {
   ACCOUNT_AUTH_REQUIRED: "Sign in with your DS Bot account to use this Relay Server.",
   ACCOUNT_AUTH_EXPIRED: "Your DS Bot session expired. Sign in again.",
   ACCOUNT_AUTH_INVALID: "Your DS Bot session is no longer valid. Sign in again."
 };
+var LINK_ERROR_CODES = {
+  CONNECT_TIMEOUT: "CONNECT_TIMEOUT",
+  HANDSHAKE_TIMEOUT: "HANDSHAKE_TIMEOUT",
+  HANDSHAKE_FAILED: "HANDSHAKE_FAILED",
+  ALL_CHANNELS_FAILED: "ALL_CHANNELS_FAILED",
+  NO_DIALABLE_CHANNELS: "NO_DIALABLE_CHANNELS",
+  DRIVER_UNAVAILABLE: "DRIVER_UNAVAILABLE",
+  SKIP_NETWORK_SCOPE: "SKIP_NETWORK_SCOPE",
+  NETWORK_OFFLINE: "NETWORK_OFFLINE",
+  WEB_REMOTE_UNSUPPORTED: "WEB_REMOTE_UNSUPPORTED",
+  INVALID_CHANNEL_CONFIG: "INVALID_CHANNEL_CONFIG",
+  CHANNEL_COOLDOWN: "CHANNEL_COOLDOWN",
+  TOTAL_DEADLINE_EXCEEDED: "TOTAL_DEADLINE_EXCEEDED",
+  INVALID_IDENTITY: "INVALID_IDENTITY",
+  LINK_ABORTED: "LINK_ABORTED",
+  PEER_IDENTITY_MISMATCH: "PEER_IDENTITY_MISMATCH",
+  ANDROID_RELAY_TLS_REQUIRED: "ANDROID_RELAY_TLS_REQUIRED",
+  SERVER_UNREACHABLE: "SERVER_UNREACHABLE",
+  HOST_OFFLINE: "HOST_OFFLINE",
+  NOT_PAIRED: "NOT_PAIRED",
+  DEVICE_REVOKED: "DEVICE_REVOKED",
+  PAIRING_REJECTED: "PAIRING_REJECTED",
+  UNSUPPORTED_PROTOCOL: "UNSUPPORTED_PROTOCOL",
+  UNSUPPORTED_VERSION: "UNSUPPORTED_VERSION",
+  AUTH_INVALID: "AUTH_INVALID",
+  ACCOUNT_AUTH_REQUIRED: "ACCOUNT_AUTH_REQUIRED",
+  ACCOUNT_AUTH_EXPIRED: "ACCOUNT_AUTH_EXPIRED",
+  ACCOUNT_AUTH_INVALID: "ACCOUNT_AUTH_INVALID",
+  RATE_LIMITED: "RATE_LIMITED",
+  SERVER_FULL: "SERVER_FULL",
+  HOST_BUSY: "HOST_BUSY",
+  SLOW_CONSUMER: "SLOW_CONSUMER",
+  CONNECTION_REPLACED: "CONNECTION_REPLACED",
+  CHANNEL_STOPPED: "CHANNEL_STOPPED"
+};
+function isAccountAuthError(error) {
+  const code = error?.code;
+  return typeof code === "string" && ACCOUNT_AUTH_CODES.has(code);
+}
 var DEFAULT_PROBE_COOLDOWN_MS = 15e3;
 var DEFAULT_PROBE_ERROR_COOLDOWN_MS = 2e3;
 var DEFAULT_PROBE_TIMEOUT_MS = 1500;
@@ -4720,6 +5167,7 @@ async function probeRelayCapacity(wsUrl, options = {}) {
       await res.body?.cancel?.().catch(() => {
       });
     }
+    if (options.signal?.aborted) return void 0;
     cacheProbeResult(probeUrl, code, nowFn(), cooldownMs);
     return code;
   } catch {
@@ -8069,6 +8517,9 @@ var DshRemoteTransport = class extends BaseTransport {
 };
 
 // src/host-tunnels.ts
+function makeTunnelKey(channelId, connectionId) {
+  return `${channelId}\0${connectionId}`;
+}
 var MAX_CALLS_PER_TUNNEL = 32;
 var MAX_EMIT_PENDING = 256;
 var DEFAULT_MAX_PENDING_TUNNELS = 32;
@@ -8090,20 +8541,41 @@ var HostTunnelController = class {
   constructor(options) {
     this.options = options;
   }
-  /** Phones with a finished handshake. */
+  /** Phones with a finished handshake across all channels (excludes tunnels awaiting step-2 delivery). */
   connectedDevices() {
-    return [...new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId))];
+    const devices = /* @__PURE__ */ new Set();
+    for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue;
+      devices.add(tunnel.deviceId);
+    }
+    return [...devices];
   }
-  /** Ends every link of a device, for example when the user removes it. */
+  /** Active channel ID for each connected device (excludes tunnels awaiting step-2 delivery). */
+  connectedDeviceChannels() {
+    const result = /* @__PURE__ */ new Map();
+    for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue;
+      result.set(tunnel.deviceId, tunnel.channelId);
+    }
+    return result;
+  }
+  /** Ends every link of a device across all channels, e.g. when the user removes it. */
   disconnect(deviceId) {
     for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
       if (tunnel.deviceId === deviceId) this.options.dropTunnel(tunnel, "DEVICE_REVOKED");
+    }
+  }
+  /** Ends every pending and ready tunnel belonging to one channel. */
+  dropChannelTunnels(channelId, code) {
+    for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
+      if (tunnel.channelId === channelId) this.options.dropTunnel(tunnel, code);
     }
   }
   /** Tells every connected phone that something changed. Returning undefined from forDevice skips that device. */
   emit(event, data, forDevice) {
     let shared;
     for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue;
       if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
         this.options.dropTunnel(tunnel, "SEND_FAILED");
         continue;
@@ -8122,8 +8594,8 @@ var HostTunnelController = class {
       });
     }
   }
-  tunnelFor(connectionId) {
-    return this.pendingTunnels.get(connectionId) ?? this.readyTunnels.get(connectionId);
+  tunnelFor(tunnelKey) {
+    return this.pendingTunnels.get(tunnelKey) ?? this.readyTunnels.get(tunnelKey);
   }
   readyLimit() {
     return positiveLimit(this.options.maxTunnels, 16);
@@ -8197,40 +8669,18 @@ var HostTunnelController = class {
       }
       if (controller.signal.aborted) return;
     }
-    if (this.tunnelFor(tunnel.connectionId) !== tunnel) return;
+    if (this.tunnelFor(tunnel.tunnelKey) !== tunnel) return;
     await this.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED"));
   }
   /** Noise counters are not re-entrant, so each tunnel sends one message at a time. */
   sendSecure(tunnel, data) {
     const run = tunnel.sendTail.then(async () => {
       for (const plaintext of tunnel.outgoing.encode(data)) {
-        const socket = this.options.getSocket(tunnel);
-        if (this.tunnelFor(tunnel.connectionId) !== tunnel || socket === void 0) {
+        if (this.tunnelFor(tunnel.tunnelKey) !== tunnel) {
           throw new Error("The tunnel closed.");
         }
         const ciphertext = tunnel.noise.encrypt(plaintext);
-        const limits = this.options.getLimits();
-        if (tunnel.binaryRelay && tunnel.connectionIdBytes !== void 0) {
-          const frame = encodeBinaryRelayFrame(tunnel.connectionIdBytes, tunnel.counter, ciphertext, limits);
-          await waitForRelayCapacity(socket, frame.byteLength);
-          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== 1) {
-            throw new Error("The tunnel closed.");
-          }
-          this.options.sendBinary(socket, frame);
-        } else {
-          const frame = encodeControlFrame(createControlFrame("relay", {
-            connectionId: tunnel.connectionId,
-            targetDeviceId: tunnel.deviceId,
-            counter: tunnel.counter,
-            ciphertext: toBase64Url(ciphertext)
-          }), limits);
-          await waitForRelayCapacity(socket, utf8ByteLength(frame));
-          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== 1) {
-            throw new Error("The tunnel closed.");
-          }
-          this.options.sendText(socket, frame);
-        }
-        tunnel.counter += 1;
+        await tunnel.carrier.sendCiphertext(ciphertext);
       }
     });
     tunnel.sendTail = run.catch(() => void 0);
@@ -13131,6 +13581,7 @@ var activeHash = nodeCrypto === void 0 ? sha256H : /* @__PURE__ */ (() => {
   };
 })();
 var NoiseIkSession = class {
+  role;
   handshake;
   expectedRemoteStatic;
   transport;
@@ -13138,6 +13589,7 @@ var NoiseIkSession = class {
   constructor(options) {
     const localPrivate = requireKey(options.localPrivateKey, "local private key");
     const localPublic = requireKey(options.localPublicKey, "local public key");
+    this.role = options.role;
     this.expectedRemoteStatic = requireKey(options.remotePublicKey, "remote public key");
     const initiator = options.role === "initiator";
     this.handshake = new NqHandshake(noiseIk(), {
@@ -13166,7 +13618,17 @@ var NoiseIkSession = class {
   readHandshake(message) {
     this.assertHandshake(true);
     const output = new Uint8Array(message.byteLength);
-    const length = this.handshake.readMessage(message, output);
+    let length;
+    try {
+      length = this.handshake.readMessage(message, output);
+    } catch (error) {
+      const isAeadFailure = error instanceof CipherError || error instanceof HandshakeError && error.causeErr instanceof CipherError;
+      if (this.role === "initiator" && isAeadFailure) {
+        this.destroy();
+        throw new NoiseSessionError("PEER_IDENTITY_MISMATCH", "The peer failed static key authentication.");
+      }
+      throw error;
+    }
     this.verifyRemoteStatic();
     this.finishIfReady();
     return output.slice(0, length);
@@ -13241,6 +13703,11 @@ function constantTimeEqual(left, right) {
 var BINARY_RPC_FEATURE = "binary-rpc";
 var MAX_NAME = 64;
 var MAX_CODE = 128;
+var MAX_PAIRING_URI_CHARS = 420;
+var MAX_PAIRING_ALT_URLS = 2;
+var MAX_V2_CHANNELS = 6;
+var MAX_V2_CH_JSON_BYTES = 2048;
+var CONTROL_CHARS_RE2 = /[\u0000-\u001f\u007f]/;
 var PAIRING_SCHEME = "dsbot:";
 var LOOPBACK_HOSTS2 = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 function isAllowedDshServer(server) {
@@ -13284,9 +13751,76 @@ function checkHello(value) {
   }
   return hello;
 }
+function sanitizePairingChannelHint(raw) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const obj = raw;
+  if (typeof obj.id !== "string" || !CHANNEL_ID_RE.test(obj.id)) return null;
+  if (typeof obj.driver !== "string" || !CHANNEL_DRIVER_RE.test(obj.driver)) return null;
+  if (!isChannelNetworkScope(obj.scope)) return null;
+  let type;
+  if (obj.type !== void 0) {
+    if (typeof obj.type !== "string" || obj.type.length === 0 || obj.type.length > 64 || CONTROL_CHARS_RE2.test(obj.type) || obj.type.trim() !== obj.type) {
+      return null;
+    }
+    type = obj.type;
+  }
+  const isPlugin = type !== void 0 && type.toLowerCase().startsWith("plugin:");
+  if (isPlugin && obj.scope === "loopback") return null;
+  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isPlugin });
+  if (dial === null) return null;
+  let label;
+  if (obj.label !== void 0) {
+    if (typeof obj.label !== "string" || CONTROL_CHARS_RE2.test(obj.label)) return null;
+    const trimmed = obj.label.trim();
+    if (trimmed.length === 0 || trimmed.length > 80) return null;
+    label = trimmed;
+  }
+  let priority;
+  if (obj.priority !== void 0) {
+    if (typeof obj.priority !== "number" || !Number.isFinite(obj.priority)) return null;
+    priority = Math.trunc(obj.priority);
+  }
+  return {
+    id: obj.id,
+    ...type !== void 0 ? { type } : {},
+    ...label !== void 0 ? { label } : {},
+    driver: obj.driver,
+    scope: obj.scope,
+    dial,
+    ...priority !== void 0 ? { priority } : {}
+  };
+}
 function pairingUri(offer) {
   if (offer.protocol === "dsh-remote" && offer.device === "browser") {
     throw new Error("DSH Remote pairing does not support browser devices.");
+  }
+  if (offer.protocol !== "dsh-remote" && offer.device !== "browser" && offer.channels !== void 0 && offer.channels.length > 0) {
+    const cleanChannels = [];
+    const seenIds = /* @__PURE__ */ new Set();
+    for (const ch of offer.channels) {
+      if (cleanChannels.length >= MAX_V2_CHANNELS) break;
+      const clean5 = sanitizePairingChannelHint(ch);
+      if (clean5 === null || seenIds.has(clean5.id)) {
+        throw new Error("The pairing channel descriptor is invalid.");
+      }
+      seenIds.add(clean5.id);
+      cleanChannels.push(clean5);
+    }
+    const encoded = new TextEncoder().encode(JSON.stringify(cleanChannels));
+    if (encoded.byteLength > MAX_V2_CH_JSON_BYTES) {
+      throw new Error("The pairing channel descriptors exceed the size limit.");
+    }
+    const query2 = new URLSearchParams({ v: "2" });
+    if (offer.server.length > 0) {
+      if (validateWsChannelUrl(offer.server) !== null) throw new Error("The pairing code names an invalid Server.");
+      query2.set("server", offer.server);
+    }
+    query2.set("ch", toBase64Url(encoded));
+    query2.set("host", offer.hostDeviceId);
+    query2.set("key", offer.hostKey);
+    query2.set("code", offer.code);
+    query2.set("name", offer.name);
+    return `${PAIRING_SCHEME}//pair?${query2}`;
   }
   const query = new URLSearchParams({
     v: "1",
@@ -13298,42 +13832,133 @@ function pairingUri(offer) {
     name: offer.name
   });
   if (offer.device !== void 0) query.set("device", offer.device);
+  if (offer.protocol !== "dsh-remote" && offer.device !== "browser" && offer.alt !== void 0 && offer.alt.length > 0) {
+    const seen = /* @__PURE__ */ new Set([offer.server]);
+    let added = 0;
+    for (const altUrl of offer.alt) {
+      if (added >= MAX_PAIRING_ALT_URLS) break;
+      if (typeof altUrl !== "string" || seen.has(altUrl)) continue;
+      if (validateWsChannelUrl(altUrl) !== null) continue;
+      const candidate = new URLSearchParams(query);
+      candidate.append("alt", altUrl);
+      if (`${PAIRING_SCHEME}//pair?${candidate}`.length > MAX_PAIRING_URI_CHARS) continue;
+      query.append("alt", altUrl);
+      seen.add(altUrl);
+      added += 1;
+    }
+  }
   return `${PAIRING_SCHEME}//pair?${query}`;
 }
 function parsePairingUri(uri) {
   const url = new URL(uri);
-  if (url.protocol !== PAIRING_SCHEME || url.host !== "pair" || url.searchParams.get("v") !== "1") {
+  const version = url.searchParams.get("v");
+  if (url.protocol !== PAIRING_SCHEME || url.host !== "pair" || version !== "1" && version !== "2") {
     throw new Error("This is not a DS Bot pairing code.");
   }
-  const field = (name) => {
-    const value = url.searchParams.get(name);
-    if (value === null || value.length === 0) throw new Error(`The pairing code has no ${name}.`);
+  const field = (name2) => {
+    const value = url.searchParams.get(name2);
+    if (value === null || value.length === 0) throw new Error(`The pairing code has no ${name2}.`);
     return value;
   };
   const proto = url.searchParams.get("proto");
   if (proto !== null && proto !== "dsh") {
     throw new Error("The pairing code uses an unsupported protocol.");
   }
-  const server = field("server");
-  if (proto === "dsh") {
-    if (!isAllowedDshServer(server)) throw new Error("The pairing code names an invalid Server.");
-  } else {
-    if (!/^wss?:$/.test(new URL(server).protocol)) throw new Error("The pairing code names an invalid Server.");
-  }
-  const offer = {
-    ...proto === "dsh" ? { protocol: "dsh-remote" } : {},
-    server: proto === "dsh" ? server.replace(/\/+$/, "") : server,
-    hostDeviceId: field("host"),
-    hostKey: field("key"),
-    code: field("code"),
-    name: (url.searchParams.get("name") ?? "").slice(0, MAX_NAME)
-  };
   const device = url.searchParams.get("device");
   if (device !== null && device !== "browser") throw new Error("The pairing device is invalid.");
-  if (proto === "dsh" && device === "browser") throw new Error("The pairing device is invalid.");
-  if (device === "browser") offer.device = device;
-  const expectedHostId = proto === "dsh" ? dshDeviceIdFor(offer.hostKey) : deviceIdFor(offer.hostKey);
-  if (expectedHostId !== offer.hostDeviceId) throw new Error("The pairing code does not match its computer.");
+  const hostDeviceId = field("host");
+  const hostKey = field("key");
+  const code = field("code");
+  const name = (url.searchParams.get("name") ?? "").slice(0, MAX_NAME);
+  if (proto === "dsh") {
+    if (version !== "1") throw new Error("This is not a DS Bot pairing code.");
+    if (device === "browser") throw new Error("The pairing device is invalid.");
+    const server2 = field("server");
+    if (!isAllowedDshServer(server2)) throw new Error("The pairing code names an invalid Server.");
+    if (dshDeviceIdFor(hostKey) !== hostDeviceId) throw new Error("The pairing code does not match its computer.");
+    return {
+      protocol: "dsh-remote",
+      server: server2.replace(/\/+$/, ""),
+      hostDeviceId,
+      hostKey,
+      code,
+      name
+    };
+  }
+  if (deviceIdFor(hostKey) !== hostDeviceId) throw new Error("The pairing code does not match its computer.");
+  if (version === "2") {
+    if (device === "browser") throw new Error("The pairing device is invalid.");
+    const chRaw = field("ch");
+    let decodedBytes;
+    try {
+      decodedBytes = fromBase64Url(chRaw);
+    } catch {
+      throw new Error("The pairing code has invalid channel descriptors.");
+    }
+    if (decodedBytes.byteLength === 0 || decodedBytes.byteLength > MAX_V2_CH_JSON_BYTES) {
+      throw new Error("The pairing code has invalid channel descriptors.");
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(decodedBytes));
+    } catch {
+      throw new Error("The pairing code has invalid channel descriptors.");
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_V2_CHANNELS) {
+      throw new Error("The pairing code has invalid channel descriptors.");
+    }
+    const channels = [];
+    const seenIds = /* @__PURE__ */ new Set();
+    for (const item of parsed) {
+      const clean5 = sanitizePairingChannelHint(item);
+      if (clean5 === null || seenIds.has(clean5.id)) {
+        throw new Error("The pairing code has invalid channel descriptors.");
+      }
+      seenIds.add(clean5.id);
+      channels.push(clean5);
+    }
+    const rawServer = url.searchParams.get("server") ?? "";
+    if (rawServer.length > 0 && validateWsChannelUrl(rawServer) !== null) {
+      throw new Error("The pairing code names an invalid Server.");
+    }
+    const firstWs = channels.find(
+      (entry) => entry.dial.driver === "ws-link"
+    );
+    return {
+      server: rawServer.length > 0 ? rawServer : firstWs?.dial.url ?? "",
+      channels,
+      hostDeviceId,
+      hostKey,
+      code,
+      name
+    };
+  }
+  const server = field("server");
+  if (validateWsChannelUrl(server) !== null) throw new Error("The pairing code names an invalid Server.");
+  const offer = {
+    server,
+    hostDeviceId,
+    hostKey,
+    code,
+    name
+  };
+  if (device === "browser") {
+    offer.device = device;
+  } else {
+    const rawAlts = url.searchParams.getAll("alt");
+    if (rawAlts.length > 0) {
+      const seen = /* @__PURE__ */ new Set([server]);
+      const alts = [];
+      for (const altUrl of rawAlts) {
+        if (validateWsChannelUrl(altUrl) !== null) throw new Error("The pairing code names an invalid Server.");
+        if (seen.has(altUrl)) continue;
+        seen.add(altUrl);
+        alts.push(altUrl);
+        if (alts.length >= MAX_PAIRING_ALT_URLS) break;
+      }
+      if (alts.length > 0) offer.alt = alts;
+    }
+  }
   return offer;
 }
 var DeviceRegistry = class {
@@ -14693,12 +15318,6 @@ var DshHostLink = class {
       maxPendingTunnels: options.maxPendingTunnels,
       maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
       dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
-      getSocket: (tunnel) => tunnel.relayAssignment !== void 0 ? tunnel.dataReady ? tunnel.dataSocket : void 0 : this.socket,
-      sendBinary: () => {
-        throw new Error("DSH Remote uses JSON relay framing");
-      },
-      sendText: (socket, frame) => socket.send(frame),
-      getLimits: () => this.limits,
       handle: (method, params, request) => this.options.handle(method, params, request),
       onReadyCount: options.onReadyCount
     });
@@ -15301,9 +15920,48 @@ var DshHostLink = class {
     this.tunnels.makePendingRoom(clientDeviceId);
     const { identity } = this.options;
     const relayAssignment = this.supportsRelayAttach ? extractDshRelayAssignment(payload, this.serverUrl) : void 0;
-    const tunnel = {
+    const getActiveSocket = () => tunnel.relayAssignment !== void 0 ? tunnel.dataReady ? tunnel.dataSocket : void 0 : this.socket;
+    const carrier = {
+      channelId: "dsh-remote",
       connectionId,
-      binaryRelay: false,
+      clientDeviceId,
+      clientIdentityKey,
+      sendHandshake: async (step, data) => {
+        this.sendControl("secure.handshake", {
+          connectionId,
+          targetDeviceId: clientDeviceId,
+          step,
+          data: toBase64Url(data)
+        });
+      },
+      sendCiphertext: async (ciphertext) => {
+        const socket = getActiveSocket();
+        if (socket === void 0 || socket.readyState !== WebSocket.OPEN) {
+          throw new Error("The Server connection is not open.");
+        }
+        const frame = encodeControlFrame(createControlFrame("relay", {
+          connectionId,
+          targetDeviceId: clientDeviceId,
+          counter: tunnel.counter,
+          ciphertext: toBase64Url(ciphertext)
+        }), this.limits);
+        await waitForRelayCapacity(socket, utf8ByteLength(frame));
+        const current = getActiveSocket();
+        if (current !== socket || current.readyState !== WebSocket.OPEN || this.tunnels.tunnelFor(connectionId) !== tunnel) {
+          throw new Error("The tunnel closed.");
+        }
+        tunnel.counter += 1;
+        current.send(frame);
+      },
+      close: (code) => {
+        this.dropTunnel(tunnel, code);
+      }
+    };
+    const tunnel = {
+      tunnelKey: connectionId,
+      channelId: "dsh-remote",
+      connectionId,
+      carrier,
       binaryRpc: false,
       deviceId: clientDeviceId,
       identityKey: clientIdentityKey,
@@ -15541,12 +16199,1102 @@ var DshHostLink = class {
   }
 };
 
+// src/rpc-client.ts
+var RpcClientError = class extends Error {
+  code;
+  constructor(code, message, options) {
+    super(message, options);
+    this.code = code;
+    this.name = "RpcClientError";
+  }
+};
+var RpcClient = class {
+  pending = /* @__PURE__ */ new Map();
+  eventHandlers = /* @__PURE__ */ new Set();
+  closeHandlers = /* @__PURE__ */ new Set();
+  unsubscribeTransport;
+  unsubscribeClose;
+  closeNotified = false;
+  transport;
+  timeoutMs;
+  constructor(transport, timeoutMs = 3e4) {
+    this.transport = transport;
+    this.timeoutMs = timeoutMs;
+  }
+  async connect(signal) {
+    if (this.unsubscribeTransport !== void 0) return;
+    if (signal?.aborted) {
+      throw Object.assign(
+        new Error("Link dial aborted", signal.reason === void 0 ? void 0 : { cause: signal.reason }),
+        { code: "LINK_ABORTED" }
+      );
+    }
+    this.closeNotified = false;
+    this.unsubscribeTransport = this.transport.onMessage((data) => this.handleMessage(data));
+    this.unsubscribeClose = this.transport.onClose?.(() => this.handleTransportClose());
+    try {
+      await this.transport.connect(signal);
+    } catch (error) {
+      this.unsubscribeTransport();
+      this.unsubscribeTransport = void 0;
+      this.unsubscribeClose?.();
+      this.unsubscribeClose = void 0;
+      throw error;
+    }
+  }
+  supportsBinary() {
+    return this.transport.supportsBinary?.() === true;
+  }
+  rpc(method, params, options = {}) {
+    return this.sendRpc(method, params, void 0, false, options);
+  }
+  rpcBinary(method, params, binary, options = {}) {
+    if (binary !== void 0 && !this.supportsBinary()) {
+      return Promise.reject(new RpcClientError("RPC_ABORTED", `RPC ${method} requires binary support`));
+    }
+    return this.sendRpc(method, params, binary, true, options);
+  }
+  sendRpc(method, params, binary, binaryResult, options) {
+    const { signal } = options;
+    if (signal?.aborted) return Promise.reject(rpcAbortedError(method, signal.reason));
+    const timeoutMs = validTimeout(options.timeoutMs) ?? this.timeoutMs;
+    const request = createRpcRequest(method, params);
+    const result = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.rejectPending(request.id, new RpcClientError("RPC_TIMEOUT", `RPC ${method} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      const pending = { method, binaryResult, resolve, reject, timer };
+      if (signal !== void 0) {
+        const onAbort = () => {
+          if (this.pending.get(request.id) === pending) this.rejectPending(request.id, rpcAbortedError(method, signal.reason));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        pending.removeAbort = () => signal.removeEventListener("abort", onAbort);
+      }
+      this.pending.set(request.id, pending);
+    });
+    try {
+      this.transport.send(encodeMessage(request, binary)).catch((error) => this.rejectPending(request.id, sendError(error)));
+    } catch (error) {
+      this.rejectPending(request.id, sendError(error));
+    }
+    return result;
+  }
+  onEvent(handler) {
+    this.eventHandlers.add(handler);
+    return () => this.eventHandlers.delete(handler);
+  }
+  onClose(handler) {
+    this.closeHandlers.add(handler);
+    if (this.closeNotified) {
+      queueMicrotask(() => {
+        if (this.closeHandlers.has(handler)) handler();
+      });
+    }
+    return () => this.closeHandlers.delete(handler);
+  }
+  get closeReason() {
+    return this.transport.closeReason;
+  }
+  getStats() {
+    return this.transport.getStats();
+  }
+  probe(timeoutMs) {
+    this.transport.probe?.(timeoutMs);
+  }
+  async close() {
+    this.unsubscribeTransport?.();
+    this.unsubscribeTransport = void 0;
+    this.unsubscribeClose?.();
+    this.unsubscribeClose = void 0;
+    this.rejectAll((pending) => new RpcClientError("CLIENT_CLOSED", `RPC ${pending.method} ended because the client closed`));
+    this.notifyClose();
+    await this.transport.close();
+  }
+  handleTransportClose() {
+    this.rejectAll((pending) => new RpcClientError("TRANSPORT_CLOSED", `RPC ${pending.method} ended because the link closed`));
+    this.notifyClose();
+  }
+  handleMessage(data) {
+    const { message, binary } = decodeMessageWithBinary(data);
+    if (message.type === "rpc.response") {
+      const payload = message.payload;
+      const pending = this.takePending(payload.requestId);
+      if (pending !== void 0) {
+        pending.resolve(pending.binaryResult ? { result: payload.result, binary } : payload.result);
+      }
+    } else if (message.type === "rpc.error") {
+      const payload = message.payload;
+      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code, source: "rpc" }));
+    } else if (message.type === "event") {
+      for (const handler of this.eventHandlers) handler(message.payload);
+    }
+  }
+  takePending(requestId) {
+    const pending = this.pending.get(requestId);
+    if (pending === void 0) return void 0;
+    this.pending.delete(requestId);
+    clearTimeout(pending.timer);
+    pending.removeAbort?.();
+    return pending;
+  }
+  rejectPending(requestId, error) {
+    this.takePending(requestId)?.reject(error);
+  }
+  rejectAll(createError) {
+    for (const requestId of [...this.pending.keys()]) {
+      const pending = this.takePending(requestId);
+      if (pending !== void 0) pending.reject(createError(pending));
+    }
+  }
+  notifyClose() {
+    if (this.closeNotified) return;
+    this.closeNotified = true;
+    for (const handler of this.closeHandlers) handler();
+  }
+};
+function rpcAbortedError(method, reason) {
+  return new RpcClientError("RPC_ABORTED", `RPC ${method} was aborted`, reason === void 0 ? void 0 : { cause: reason });
+}
+function validTimeout(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 2147483647 ? value : void 0;
+}
+function sendError(error) {
+  return error instanceof Error ? error : new Error("link send failed", { cause: error });
+}
+
+// src/secure-transport.ts
+var SecureTransport = class {
+  noise;
+  unsubscribeInner;
+  incoming = new SecureMessageCodec();
+  outgoing = new SecureMessageCodec();
+  closed = false;
+  sendTail = Promise.resolve();
+  inner;
+  identity;
+  host;
+  options;
+  remoteHello;
+  constructor(inner, identity, host, options = {}) {
+    this.inner = inner;
+    this.identity = identity;
+    this.host = host;
+    this.options = options;
+    if (host.identityKey.length === 0) throw new Error("The paired computer has no identity key.");
+  }
+  async connect(signal) {
+    if (signal?.aborted) throw linkAbortedError(signal.reason);
+    this.closed = false;
+    this.incoming.reset();
+    this.outgoing.reset();
+    await this.inner.connect(signal);
+    if (signal?.aborted) {
+      await this.inner.close().catch(() => void 0);
+      throw linkAbortedError(signal.reason);
+    }
+    const info = this.inner.connectionInfo();
+    if (info.localDeviceId !== this.identity.deviceId || info.remoteDeviceId !== this.host.deviceId) {
+      await this.inner.close().catch(() => void 0);
+      throw Object.assign(new Error("The Server connected this phone to a different device."), {
+        code: "PEER_IDENTITY_MISMATCH"
+      });
+    }
+    const noise = new NoiseIkSession({
+      role: "initiator",
+      localPrivateKey: this.identity.privateKey,
+      localPublicKey: this.identity.publicKey,
+      remotePublicKey: this.host.identityKey,
+      prologue: createNoisePrologue(info.connectionId, this.host.deviceId, this.identity.deviceId)
+    });
+    this.noise = noise;
+    try {
+      const localHello = {
+        ...this.options.hello,
+        features: this.options.hello?.features ?? [BINARY_RPC_FEATURE]
+      };
+      const reply = await waitForResponder(
+        this.inner,
+        noise,
+        encodeHandshakeHello(localHello),
+        this.options.handshakeTimeoutMs ?? 1e4,
+        signal
+      );
+      this.remoteHello = decodeHandshakeHello(reply);
+    } catch (error) {
+      noise.destroy();
+      this.noise = void 0;
+      await this.inner.close().catch(() => void 0);
+      throw error;
+    }
+  }
+  /** Noise counters and fragment ids are not re-entrant, so sends run one at a time. */
+  async send(data) {
+    const run = this.sendTail.then(() => this.sendNow(data));
+    this.sendTail = run.catch(() => void 0);
+    return run;
+  }
+  onMessage(cb) {
+    this.unsubscribeInner?.();
+    this.unsubscribeInner = this.inner.onMessage((data) => {
+      const noise = this.noise;
+      if (noise === void 0 || !noise.complete || this.closed) return;
+      let message;
+      try {
+        message = this.incoming.decode(noise.decrypt(data));
+      } catch {
+        void this.close();
+        return;
+      }
+      if (message !== void 0) cb(message);
+    });
+    return () => {
+      this.unsubscribeInner?.();
+      this.unsubscribeInner = void 0;
+    };
+  }
+  onClose(handler) {
+    return this.inner.onClose?.(handler) ?? (() => void 0);
+  }
+  get closeReason() {
+    return this.inner.closeReason;
+  }
+  probe(timeoutMs) {
+    this.inner.probe?.(timeoutMs);
+  }
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.unsubscribeInner?.();
+    this.unsubscribeInner = void 0;
+    this.incoming.reset();
+    this.outgoing.reset();
+    this.noise?.destroy();
+    this.noise = void 0;
+    await this.inner.close();
+  }
+  getStats() {
+    return this.inner.getStats();
+  }
+  /** Whether both sides negotiated raw binary sidecar RPC payloads over Noise. */
+  supportsBinary() {
+    return this.remoteHello?.features?.includes(BINARY_RPC_FEATURE) === true;
+  }
+  /** What the computer said about itself in the handshake, such as its name. */
+  hostHello() {
+    return this.remoteHello;
+  }
+  async sendNow(data) {
+    const plaintextFrames = this.outgoing.encode(data);
+    try {
+      for (const plaintext of plaintextFrames) await this.inner.send(this.requireNoise().encrypt(plaintext));
+    } catch (error) {
+      await this.close().catch(() => void 0);
+      throw error;
+    }
+  }
+  requireNoise() {
+    if (this.noise === void 0 || !this.noise.complete || this.closed) throw new Error("The secure channel is not connected.");
+    return this.noise;
+  }
+};
+function linkAbortedError(reason) {
+  return Object.assign(
+    new Error("Link dial aborted", reason === void 0 ? void 0 : { cause: reason }),
+    { code: "LINK_ABORTED" }
+  );
+}
+async function waitForResponder(inner, noise, hello, timeoutMs, signal) {
+  if (signal?.aborted) throw linkAbortedError(signal.reason);
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => finish(linkAbortedError(signal?.reason));
+    const timer = setTimeout(
+      () => finish(Object.assign(new Error("The secure handshake timed out."), { code: "HANDSHAKE_TIMEOUT" })),
+      timeoutMs
+    );
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const unsubscribe = inner.onHandshake((step, data) => {
+      if (settled) return;
+      try {
+        if (step !== 2) throw new Error("The secure handshake arrived out of order.");
+        const reply = noise.readHandshake(data);
+        if (!noise.complete) throw new Error("The secure handshake did not complete.");
+        finish(void 0, reply);
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error("The secure handshake failed."));
+      }
+    });
+    const finish = (error, reply = new Uint8Array()) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      unsubscribe();
+      unsubscribeClose?.();
+      if (error === void 0) resolve(reply);
+      else reject(error);
+    };
+    const unsubscribeClose = inner.onClose?.(() => finish(inner.closeReason ?? new Error("The link closed during the secure handshake.")));
+    inner.sendHandshake(1, noise.writeHandshake(hello)).catch((error) => {
+      finish(error instanceof Error ? error : new Error("The secure handshake failed."));
+    });
+  });
+}
+
+// src/fallback-dialer.ts
+var DIAL_BUDGETS = {
+  pair: {
+    totalMs: 25e3,
+    perScopeMs: { loopback: 2e3, lan: 2500, vpn: 4e3, wan: 8e3, "local-radio": 4e3 }
+  },
+  foreground: {
+    totalMs: 22e3,
+    perScopeMs: { loopback: 1500, lan: 2500, vpn: 4e3, wan: 8e3, "local-radio": 4e3 }
+  },
+  resume: {
+    totalMs: 6e3,
+    perScopeMs: { loopback: 1e3, lan: 1500, vpn: 2e3, wan: 3500, "local-radio": 2e3 }
+  },
+  keepalive: {
+    totalMs: 24e3,
+    perScopeMs: { loopback: 2e3, lan: 2500, vpn: 4e3, wan: 8e3, "local-radio": 4e3 }
+  },
+  "periodic-sync": {
+    totalMs: 14e3,
+    perScopeMs: { loopback: 1500, lan: 2e3, vpn: 3e3, wan: 5e3, "local-radio": 3e3 }
+  }
+};
+var MIN_CHANNEL_BUDGET_MS = 600;
+var VPN_SHORT_PROBE_MS = 1500;
+var PERIODIC_SYNC_FAST_PATH_MAX_MS = 4e3;
+var TERMINAL_ALL_CODES = /* @__PURE__ */ new Set([
+  "PEER_IDENTITY_MISMATCH",
+  "NOT_PAIRED",
+  "DEVICE_REVOKED",
+  "PAIRING_REJECTED"
+]);
+var RATE_LIMITED_CHANNEL_CODES = /* @__PURE__ */ new Set([
+  "RATE_LIMITED",
+  "SERVER_FULL",
+  "HOST_BUSY",
+  "SLOW_CONSUMER"
+]);
+var CONFIG_BLOCKED_CODES = /* @__PURE__ */ new Set([
+  "ANDROID_RELAY_TLS_REQUIRED",
+  "INVALID_CHANNEL_CONFIG",
+  "DRIVER_UNAVAILABLE",
+  "WEB_REMOTE_UNSUPPORTED"
+]);
+var AggregateDialError = class extends Error {
+  code;
+  attempts;
+  authFailure;
+  allConfigBlocked;
+  allRateLimited;
+  lastFailureCode;
+  constructor(code, message, attempts, options = {}) {
+    super(message);
+    this.name = "AggregateDialError";
+    this.code = code;
+    this.attempts = attempts;
+    this.authFailure = options.authFailure;
+    this.allConfigBlocked = options.allConfigBlocked === true;
+    this.allRateLimited = options.allRateLimited === true;
+    this.lastFailureCode = options.lastFailureCode;
+  }
+};
+function resolveDialBudget(profile) {
+  return DIAL_BUDGETS[profile];
+}
+function classifyDialError(error, parentAborted = false) {
+  const code = typeof error?.code === "string" ? error.code : void 0;
+  const name = typeof error?.name === "string" ? error.name : void 0;
+  if (parentAborted || code === "LINK_ABORTED" || name === "AbortError") {
+    return { action: "Aborted", code: "LINK_ABORTED" };
+  }
+  if (code !== void 0 && TERMINAL_ALL_CODES.has(code)) {
+    return { action: "TerminalAll", code };
+  }
+  if (isAccountAuthError(error) && code !== void 0) {
+    return { action: "AuthRequiredChannel", code };
+  }
+  if (code !== void 0 && RATE_LIMITED_CHANNEL_CODES.has(code)) {
+    return { action: "RateLimitedChannel", code };
+  }
+  return { action: "SkipChannel", code: code ?? "SERVER_UNREACHABLE" };
+}
+function isCleartextWsChannel(ch) {
+  return isWsLinkDial(ch.dial) && ch.dial.url.trim().toLowerCase().startsWith("ws:");
+}
+function prefilterChannel(ch, driver, network, platform) {
+  if (!driver.supportedPlatforms.includes(platform.os)) {
+    return { eligible: false, reasonCode: "DRIVER_UNAVAILABLE" };
+  }
+  if (platform.os === "web") {
+    if (ch.scope === "local-radio") {
+      return { eligible: false, reasonCode: "DRIVER_UNAVAILABLE" };
+    }
+    if (ch.capabilities?.webRemote !== true) {
+      return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
+    }
+    if (platform.pageProtocol === "https:" && isCleartextWsChannel(ch)) {
+      return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
+    }
+    const wsLoopbackTarget = isWsLinkDial(ch.dial) && isLoopbackOrUnspecifiedHost(ch.dial.url);
+    if (ch.scope === "loopback" || wsLoopbackTarget) {
+      const loopbackPage = (platform.pageProtocol === "http:" || platform.pageProtocol === "https:") && typeof platform.pageHostname === "string" && isLoopbackHost(platform.pageHostname);
+      if (!loopbackPage) return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
+      if (isWsLinkDial(ch.dial) && !isLoopbackHost(ch.dial.url)) {
+        return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
+      }
+    }
+  }
+  if (ch.scope === "loopback" || ch.scope === "local-radio") {
+    return { eligible: true };
+  }
+  if (!network.known) {
+    return { eligible: true };
+  }
+  if (!network.online) {
+    return { eligible: false, reasonCode: "NETWORK_OFFLINE" };
+  }
+  if (ch.scope === "lan") {
+    if (!network.hasWifi && !network.hasEthernet) {
+      return { eligible: false, reasonCode: "SKIP_NETWORK_SCOPE" };
+    }
+    return { eligible: true };
+  }
+  if (ch.scope === "vpn") {
+    if (network.hasVpn) return { eligible: true };
+    const requiresVpnInterface = isWsLinkDial(ch.dial) && ch.dial.requiresVpnInterface === true;
+    if (requiresVpnInterface && !network.hasWifi && !network.hasEthernet) {
+      return { eligible: false, reasonCode: "SKIP_NETWORK_SCOPE" };
+    }
+    return { eligible: true, budgetCapMs: VPN_SHORT_PROBE_MS };
+  }
+  return { eligible: true };
+}
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw Object.assign(
+      new Error("Link dial aborted", signal.reason === void 0 ? void 0 : { cause: signal.reason }),
+      { code: "LINK_ABORTED" }
+    );
+  }
+}
+function buildDialQueue(orderedChannels, registry, ctx, nowMs) {
+  const enabled = orderedChannels.filter((ch) => {
+    const localEnabled = ch.localEnabled;
+    return (localEnabled ?? ch.enabled) !== false;
+  });
+  if (ctx.profile !== "periodic-sync" || !ctx.fastPathHintChannelId || enabled.length <= 1) {
+    return { queue: enabled };
+  }
+  const hintIndex = enabled.findIndex((ch) => ch.id === ctx.fastPathHintChannelId);
+  if (hintIndex <= 0) {
+    return {
+      queue: enabled,
+      ...hintIndex === 0 ? { fastPathChannelId: enabled[0].id } : {}
+    };
+  }
+  const hint = enabled[hintIndex];
+  const cooldownUntil = ctx.cooldowns?.get(hint.id) ?? 0;
+  if (cooldownUntil > nowMs) return { queue: enabled };
+  const driver = registry.get(hint.driver);
+  if (driver === void 0 || driver.validateDescriptor(hint) !== null) return { queue: enabled };
+  if (!prefilterChannel(hint, driver, ctx.network, ctx.platform).eligible) return { queue: enabled };
+  const reordered = [hint, ...enabled.slice(0, hintIndex), ...enabled.slice(hintIndex + 1)];
+  return { queue: reordered, fastPathChannelId: hint.id };
+}
+function buildAggregateFailure(attempts, summary) {
+  const { authFailure, allConfigBlocked, allRateLimited, lastFailureCode } = summary;
+  if (authFailure !== void 0) {
+    const message2 = relayErrorMessage(
+      authFailure.code,
+      authFailure.error instanceof Error ? authFailure.error.message : void 0
+    );
+    return new AggregateDialError(authFailure.code, message2, attempts, {
+      authFailure,
+      allConfigBlocked,
+      allRateLimited,
+      lastFailureCode: authFailure.code
+    });
+  }
+  if (allConfigBlocked) {
+    const tlsBlocked = attempts.find((a) => a.code === "ANDROID_RELAY_TLS_REQUIRED");
+    const firstConfig = tlsBlocked ?? attempts.find((a) => a.code !== void 0 && CONFIG_BLOCKED_CODES.has(a.code));
+    const code = firstConfig?.code ?? "INVALID_CHANNEL_CONFIG";
+    const message2 = firstConfig?.message ?? "No configured channel can be dialed on this device.";
+    return new AggregateDialError(code, message2, attempts, {
+      allConfigBlocked: true,
+      allRateLimited: false,
+      lastFailureCode: code
+    });
+  }
+  if (allRateLimited) {
+    const code = lastFailureCode !== void 0 && RATE_LIMITED_CHANNEL_CODES.has(lastFailureCode) ? lastFailureCode : "RATE_LIMITED";
+    return new AggregateDialError(code, relayErrorMessage(code), attempts, {
+      allConfigBlocked: false,
+      allRateLimited: true,
+      lastFailureCode: code
+    });
+  }
+  const detail = lastFailureCode ?? attempts.at(-1)?.code;
+  const message = detail !== void 0 ? `All configured channels failed (${detail}).` : "All configured channels failed.";
+  return new AggregateDialError("ALL_CHANNELS_FAILED", message, attempts, {
+    allConfigBlocked: false,
+    allRateLimited: false,
+    ...detail !== void 0 ? { lastFailureCode: detail } : {}
+  });
+}
+function hasEligibleLaterChannel(queue, startIndex, registry, network, platform) {
+  for (let j = startIndex; j < queue.length; j += 1) {
+    const candidate = queue[j];
+    const driver = registry.get(candidate.driver);
+    if (driver === void 0 || !driver.supportedPlatforms.includes(platform.os)) continue;
+    if (driver.validateDescriptor(candidate) !== null) continue;
+    if (prefilterChannel(candidate, driver, network, platform).eligible) return true;
+  }
+  return false;
+}
+async function dialWithFallback(orderedChannels, registry, ctx) {
+  const now = ctx.now ?? Date.now;
+  const startedAt = now();
+  const budget = resolveDialBudget(ctx.profile);
+  const totalBudgetMs = ctx.totalBudgetMs ?? budget.totalMs;
+  const deadlineAt = startedAt + totalBudgetMs;
+  const attempts = [];
+  throwIfAborted(ctx.signal);
+  const { queue, fastPathChannelId } = buildDialQueue(orderedChannels, registry, ctx, startedAt);
+  if (queue.length === 0) {
+    throw new AggregateDialError(
+      "NO_DIALABLE_CHANNELS",
+      "No enabled channels are configured for this computer.",
+      attempts,
+      { allConfigBlocked: true }
+    );
+  }
+  let authFailure;
+  let configBlockedCount = 0;
+  let rateLimitedFailedCount = 0;
+  let rateLimitedSkippedCount = 0;
+  let lastFailureCode;
+  for (let i = 0; i < queue.length; i += 1) {
+    throwIfAborted(ctx.signal);
+    const ch = queue[i];
+    const attemptStart = now();
+    const driver = registry.get(ch.driver);
+    if (driver === void 0 || !driver.supportedPlatforms.includes(ctx.platform.os)) {
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "skipped",
+        code: "DRIVER_UNAVAILABLE",
+        durationMs: 0
+      });
+      configBlockedCount += 1;
+      continue;
+    }
+    const validationError = driver.validateDescriptor(ch);
+    if (validationError !== null) {
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "skipped",
+        code: "INVALID_CHANNEL_CONFIG",
+        message: validationError,
+        durationMs: 0
+      });
+      configBlockedCount += 1;
+      continue;
+    }
+    const precheck = prefilterChannel(ch, driver, ctx.network, ctx.platform);
+    if (!precheck.eligible) {
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "skipped",
+        code: precheck.reasonCode,
+        durationMs: 0
+      });
+      if (CONFIG_BLOCKED_CODES.has(precheck.reasonCode)) configBlockedCount += 1;
+      continue;
+    }
+    const cooldownUntil = ctx.cooldowns?.get(ch.id) ?? 0;
+    if (cooldownUntil > attemptStart && hasEligibleLaterChannel(queue, i + 1, registry, ctx.network, ctx.platform)) {
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "skipped",
+        code: "CHANNEL_COOLDOWN",
+        durationMs: 0
+      });
+      rateLimitedSkippedCount += 1;
+      continue;
+    }
+    const remainingMs = deadlineAt - now();
+    if (remainingMs < MIN_CHANNEL_BUDGET_MS) {
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "skipped",
+        code: "TOTAL_DEADLINE_EXCEEDED",
+        durationMs: 0
+      });
+      break;
+    }
+    let perChannelMs = Math.min(ch.timeoutMs ?? budget.perScopeMs[ch.scope], remainingMs);
+    if (precheck.budgetCapMs !== void 0) perChannelMs = Math.min(perChannelMs, precheck.budgetCapMs);
+    if (fastPathChannelId === ch.id && i === 0) {
+      perChannelMs = Math.min(perChannelMs, PERIODIC_SYNC_FAST_PATH_MAX_MS);
+    }
+    const perHandshakeMs = Math.min(perChannelMs, Math.max(500, Math.floor(perChannelMs * 0.6)));
+    const attemptController = new AbortController();
+    let timedOut = false;
+    const onParentAbort = () => attemptController.abort(ctx.signal?.reason);
+    ctx.signal?.addEventListener("abort", onParentAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      attemptController.abort(Object.assign(new Error(`Channel ${ch.id} timed out`), { code: "CONNECT_TIMEOUT" }));
+    }, perChannelMs);
+    timer.unref?.();
+    const emitAttempt = (event) => {
+      try {
+        ctx.onAttempt?.(event);
+      } catch {
+      }
+    };
+    const dialOnce = async (forceRefreshAuth) => {
+      let inner;
+      let client;
+      try {
+        inner = await driver.createTransport(ch, {
+          hostDeviceId: ctx.hostDeviceId,
+          hostKey: ctx.hostKey,
+          identity: ctx.identity,
+          handshakeTimeoutMs: perHandshakeMs,
+          probeCapacity: ctx.profile !== "periodic-sync" && ctx.profile !== "resume",
+          platform: ctx.platform,
+          signal: attemptController.signal,
+          forceRefreshAuth
+        });
+        if (attemptController.signal.aborted) {
+          await inner.close().catch(() => {
+          });
+          throw Object.assign(
+            new Error(timedOut ? `Channel ${ch.label || ch.id} timed out` : "Channel dial aborted"),
+            { code: timedOut ? "CONNECT_TIMEOUT" : "LINK_ABORTED" }
+          );
+        }
+        const secure = new SecureTransport(
+          inner,
+          ctx.identity,
+          { deviceId: ctx.hostDeviceId, identityKey: ctx.hostKey },
+          {
+            hello: {
+              ...ctx.clientName !== void 0 ? { name: ctx.clientName } : {},
+              ...ctx.pairingCode !== void 0 ? { pairingCode: ctx.pairingCode } : {}
+            },
+            handshakeTimeoutMs: perHandshakeMs
+          }
+        );
+        client = new RpcClient(secure, ctx.rpcTimeoutMs);
+        await client.connect(attemptController.signal);
+        if (ctx.signal?.aborted) {
+          await client.close().catch(() => {
+          });
+          throw Object.assign(new Error("Link dial aborted"), { code: "LINK_ABORTED" });
+        }
+        if (attemptController.signal.aborted || timedOut) {
+          await client.close().catch(() => {
+          });
+          throw Object.assign(
+            new Error(timedOut ? `Channel ${ch.label || ch.id} timed out` : "Channel dial aborted"),
+            { code: timedOut ? "CONNECT_TIMEOUT" : "LINK_ABORTED" }
+          );
+        }
+        return client;
+      } catch (err) {
+        if (client !== void 0) await client.close().catch(() => {
+        });
+        else if (inner !== void 0) await inner.close().catch(() => {
+        });
+        throw err;
+      }
+    };
+    let invalidatedAuthForError;
+    let expiredAuthBeforeRetry;
+    try {
+      emitAttempt({ phase: "dialing", channel: ch, index: i, total: queue.length });
+      let connectedClient;
+      try {
+        connectedClient = await dialOnce(false);
+      } catch (firstErr) {
+        if (!attemptController.signal.aborted && isAccountAuthError(firstErr)) {
+          ctx.platform.invalidateRelayAuthInfo?.(ch);
+          invalidatedAuthForError = firstErr;
+          if (firstErr?.code === "ACCOUNT_AUTH_EXPIRED") {
+            expiredAuthBeforeRetry = firstErr;
+            connectedClient = await dialOnce(true);
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
+      const durationMs = Math.max(0, now() - attemptStart);
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "connected",
+        durationMs
+      });
+      emitAttempt({ phase: "connected", channel: ch, index: i, total: queue.length, durationMs });
+      return {
+        client: connectedClient,
+        channel: ch,
+        attempts,
+        elapsedMs: Math.max(0, now() - startedAt)
+      };
+    } catch (rawError) {
+      const parentAborted = ctx.signal?.aborted === true;
+      if (!parentAborted && isAccountAuthError(rawError) && rawError !== invalidatedAuthForError) {
+        ctx.platform.invalidateRelayAuthInfo?.(ch);
+      }
+      const rawClassification = classifyDialError(rawError, parentAborted);
+      let effectiveError = rawError;
+      let classification = rawClassification;
+      if (!parentAborted && rawClassification.action === "Aborted") {
+        const code = timedOut ? "CONNECT_TIMEOUT" : "SERVER_UNREACHABLE";
+        effectiveError = Object.assign(
+          new Error(
+            timedOut ? `Channel ${ch.label || ch.id} timed out` : `Channel ${ch.label || ch.id} aborted`,
+            { cause: rawError }
+          ),
+          { code }
+        );
+        classification = { action: "SkipChannel", code };
+      }
+      const durationMs = Math.max(0, now() - attemptStart);
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: classification.action === "TerminalAll" ? "terminal" : "failed",
+        code: classification.code,
+        message: effectiveError instanceof Error ? effectiveError.message : String(effectiveError),
+        durationMs
+      });
+      emitAttempt({
+        phase: "failed",
+        channel: ch,
+        index: i,
+        total: queue.length,
+        code: classification.code,
+        durationMs
+      });
+      if (classification.action === "Aborted" || classification.action === "TerminalAll") {
+        const message = effectiveError instanceof Error ? effectiveError.message : String(effectiveError);
+        throw Object.assign(
+          new Error(message, { cause: effectiveError }),
+          { code: classification.code, attempts }
+        );
+      }
+      lastFailureCode = classification.code;
+      if (classification.action === "AuthRequiredChannel") {
+        authFailure ??= {
+          channelId: ch.id,
+          url: isWsLinkDial(ch.dial) ? ch.dial.url : void 0,
+          code: classification.code,
+          error: effectiveError
+        };
+      } else {
+        if (expiredAuthBeforeRetry !== void 0) {
+          authFailure ??= {
+            channelId: ch.id,
+            url: isWsLinkDial(ch.dial) ? ch.dial.url : void 0,
+            code: "ACCOUNT_AUTH_EXPIRED",
+            error: expiredAuthBeforeRetry
+          };
+        }
+        if (classification.action === "RateLimitedChannel") {
+          rateLimitedFailedCount += 1;
+        } else if (CONFIG_BLOCKED_CODES.has(classification.code)) {
+          configBlockedCount += 1;
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+      ctx.signal?.removeEventListener("abort", onParentAbort);
+    }
+  }
+  const allConfigBlocked = configBlockedCount === queue.length;
+  const allRateLimited = authFailure === void 0 && rateLimitedFailedCount + rateLimitedSkippedCount === queue.length;
+  throw buildAggregateFailure(attempts, {
+    authFailure,
+    allConfigBlocked,
+    allRateLimited,
+    lastFailureCode
+  });
+}
+
+// src/host-hub.ts
+var DEFAULT_HANDSHAKE_TIMEOUT_MS = 15e3;
+var MAX_HUB_ID_LENGTH = 128;
+var CONTROL_CHARS_RE3 = /[\u0000-\u001f\u007f]/;
+var HubError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+};
+function isValidHubId(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_HUB_ID_LENGTH && !CONTROL_CHARS_RE3.test(value);
+}
+var HostLinkHub = class {
+  hostDeviceId;
+  hostPublicKey;
+  options;
+  tunnels;
+  constructor(options) {
+    if (deviceIdFor(options.identity.publicKey) !== options.identity.deviceId) {
+      throw new Error("The computer's device id does not match its identity key.");
+    }
+    this.options = options;
+    this.hostDeviceId = options.identity.deviceId;
+    this.hostPublicKey = options.identity.publicKey;
+    this.tunnels = new HostTunnelController({
+      maxTunnels: options.maxTunnels,
+      maxPendingTunnels: options.maxPendingTunnels,
+      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
+      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code, true),
+      handle: (method, params, request) => this.options.handle(method, params, request),
+      onReadyCount: options.onReadyCount
+    });
+  }
+  acceptCarrierSession(carrier) {
+    if (!isValidHubId(carrier.channelId) || !isValidHubId(carrier.connectionId)) {
+      return { accepted: false, code: "INVALID_MESSAGE", message: "Invalid channel or connection identifier." };
+    }
+    if (!isValidHubId(carrier.clientDeviceId) || typeof carrier.clientIdentityKey !== "string") {
+      return { accepted: false, code: "INVALID_IDENTITY", message: "Invalid client identity." };
+    }
+    let validIdentity = false;
+    try {
+      validIdentity = deviceIdFor(carrier.clientIdentityKey) === carrier.clientDeviceId;
+    } catch {
+      validIdentity = false;
+    }
+    if (!validIdentity) {
+      return { accepted: false, code: "INVALID_IDENTITY", message: "Client device id does not match its identity key." };
+    }
+    const tunnelKey = makeTunnelKey(carrier.channelId, carrier.connectionId);
+    if (this.tunnels.tunnelFor(tunnelKey) !== void 0) {
+      return { accepted: false, code: "INVALID_MESSAGE", message: "Connection identifier is already in use." };
+    }
+    let admitted = false;
+    try {
+      admitted = this.options.admits(carrier.clientDeviceId, carrier.clientIdentityKey) === true;
+    } catch {
+      admitted = false;
+    }
+    if (!admitted) {
+      return { accepted: false, code: "NOT_PAIRED", message: "NOT_PAIRED" };
+    }
+    this.tunnels.makePendingRoom(carrier.clientDeviceId);
+    const { identity } = this.options;
+    const tunnel = {
+      tunnelKey,
+      channelId: carrier.channelId,
+      connectionId: carrier.connectionId,
+      carrier,
+      binaryRpc: false,
+      deviceId: carrier.clientDeviceId,
+      identityKey: carrier.clientIdentityKey,
+      noise: new NoiseIkSession({
+        role: "responder",
+        localPrivateKey: identity.privateKey,
+        localPublicKey: identity.publicKey,
+        remotePublicKey: carrier.clientIdentityKey,
+        // Keep the raw connectionId in the Noise prologue for wire parity with SecureTransport.
+        prologue: createNoisePrologue(carrier.connectionId, identity.deviceId, carrier.clientDeviceId)
+      }),
+      stage: "accepted",
+      readyNotified: false,
+      incoming: new SecureMessageCodec(),
+      outgoing: new SecureMessageCodec(),
+      sendTail: Promise.resolve(),
+      calls: /* @__PURE__ */ new Map()
+    };
+    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+    if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
+      tunnel.handshakeTimer = setTimeout(() => {
+        tunnel.handshakeTimer = void 0;
+        if (tunnel.stage !== "ready" || tunnel.readyNotified === false) {
+          this.dropTunnel(tunnel, "HANDSHAKE_TIMEOUT", true);
+        }
+      }, handshakeTimeoutMs);
+      tunnel.handshakeTimer.unref?.();
+    }
+    this.tunnels.pendingTunnels.set(tunnelKey, tunnel);
+    const intake = {
+      onHandshake: (step, data) => {
+        void this.handleHandshake(tunnel, step, data);
+      },
+      onCiphertext: (ciphertext) => {
+        this.handleCiphertext(tunnel, ciphertext);
+      },
+      onClosed: () => {
+        this.dropTunnel(tunnel, void 0, false);
+      }
+    };
+    return { accepted: true, intake };
+  }
+  connectedDevices() {
+    return this.tunnels.connectedDevices();
+  }
+  connectedDeviceChannels() {
+    return this.tunnels.connectedDeviceChannels();
+  }
+  /** Broadcasts an event to ready tunnels across all channels. Returning undefined from forDevice skips that device. */
+  emit(event, data, forDevice) {
+    this.tunnels.emit(event, data, forDevice);
+  }
+  /** Atomically disconnects every pending and ready tunnel of a device across all channels. */
+  disconnect(deviceId) {
+    this.tunnels.disconnect(deviceId);
+  }
+  /** Drops every pending and ready tunnel belonging to a single channel. */
+  dropChannelTunnels(channelId, code = "CHANNEL_STOPPED") {
+    this.tunnels.dropChannelTunnels(channelId, code);
+  }
+  /** Drops every pending and ready tunnel across all channels. */
+  stopAll(code = "CHANNEL_STOPPED") {
+    for (const tunnel of [...this.tunnels.pendingTunnels.values(), ...this.tunnels.readyTunnels.values()]) {
+      this.dropTunnel(tunnel, code, true);
+    }
+  }
+  async handleHandshake(tunnel, step, data) {
+    if (this.tunnels.pendingTunnels.get(tunnel.tunnelKey) !== tunnel) return;
+    try {
+      if (step !== 1 || tunnel.stage !== "accepted") {
+        throw new HubError("INVALID_MESSAGE", "Handshake out of order.");
+      }
+      tunnel.stage = "handshake";
+      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(data));
+      if (!this.tunnels.reserveReadySlot(tunnel)) {
+        throw new HubError("HOST_BUSY", "The computer has no free phone slot.");
+      }
+      let allowed;
+      try {
+        if (this.tunnels.pendingTunnels.get(tunnel.tunnelKey) !== tunnel) return;
+        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
+      } catch {
+        this.dropTunnel(tunnel, "HANDSHAKE_FAILED", true);
+        return;
+      }
+      if (this.tunnels.pendingTunnels.get(tunnel.tunnelKey) !== tunnel) return;
+      if (!allowed) throw new HubError("NOT_PAIRED", "The phone is not paired.");
+      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
+      const replyHello = {
+        ...this.options.name === void 0 ? {} : { name: this.options.name },
+        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
+      };
+      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
+      const replacing = [...this.tunnels.readyTunnels.values()].filter(
+        (existing) => existing.deviceId === tunnel.deviceId && existing.tunnelKey !== tunnel.tunnelKey
+      );
+      const replacedChannelId = replacing[0]?.channelId;
+      this.tunnels.pendingTunnels.delete(tunnel.tunnelKey);
+      this.tunnels.releaseReadySlot(tunnel);
+      tunnel.stage = "ready";
+      this.tunnels.readyTunnels.set(tunnel.tunnelKey, tunnel);
+      let hsSent;
+      try {
+        hsSent = Promise.resolve(tunnel.carrier.sendHandshake(2, reply));
+      } catch (err) {
+        hsSent = Promise.reject(err);
+      }
+      tunnel.sendTail = hsSent.catch(() => void 0);
+      await hsSent;
+      if (this.tunnels.readyTunnels.get(tunnel.tunnelKey) !== tunnel) return;
+      if (tunnel.handshakeTimer !== void 0) {
+        clearTimeout(tunnel.handshakeTimer);
+        tunnel.handshakeTimer = void 0;
+      }
+      tunnel.readyNotified = true;
+      this.tunnels.notifyReadyCount();
+      for (const existing of replacing) {
+        this.dropTunnel(existing, "CONNECTION_REPLACED", true);
+      }
+      try {
+        this.options.onDeviceConnected?.({
+          deviceId: tunnel.deviceId,
+          channelId: tunnel.channelId,
+          ...replacedChannelId !== void 0 ? { replacedChannelId } : {}
+        });
+      } catch {
+      }
+    } catch (error) {
+      this.dropTunnel(tunnel, error instanceof HubError ? error.code : "HANDSHAKE_FAILED", true);
+    }
+  }
+  handleCiphertext(tunnel, ciphertext) {
+    if (this.tunnels.readyTunnels.get(tunnel.tunnelKey) !== tunnel || tunnel.stage !== "ready") {
+      this.dropTunnel(tunnel, "INVALID_MESSAGE", true);
+      return;
+    }
+    try {
+      const plain = tunnel.incoming.decode(tunnel.noise.decrypt(ciphertext));
+      if (plain === void 0) return;
+      const { message, binary } = decodeMessageWithBinary(plain);
+      void this.tunnels.serve(tunnel, message, binary);
+    } catch {
+      this.dropTunnel(tunnel, "INVALID_MESSAGE", true);
+    }
+  }
+  dropTunnel(tunnel, code, notifyCarrier) {
+    const wasPending = this.tunnels.pendingTunnels.get(tunnel.tunnelKey) === tunnel;
+    const wasReady = this.tunnels.readyTunnels.get(tunnel.tunnelKey) === tunnel;
+    if (!wasPending && !wasReady) return;
+    if (tunnel.handshakeTimer !== void 0) {
+      clearTimeout(tunnel.handshakeTimer);
+      tunnel.handshakeTimer = void 0;
+    }
+    this.tunnels.releaseReadySlot(tunnel);
+    const wasNotifiedReady = wasReady && tunnel.readyNotified === true;
+    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.tunnelKey);
+    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.tunnelKey);
+    if (wasNotifiedReady) this.tunnels.notifyReadyCount();
+    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
+    tunnel.calls.clear();
+    tunnel.noise.destroy();
+    tunnel.incoming.reset();
+    tunnel.outgoing.reset();
+    if (notifyCarrier) {
+      try {
+        tunnel.carrier.close(code, code);
+      } catch {
+      }
+    }
+  }
+};
+
 // src/host.ts
 var SERVER_SILENCE_MS2 = 75e3;
 var HOST_WATCHDOG_INTERVAL_MS2 = 1e4;
 var HOST_PROBE_SILENCE_MS2 = 35e3;
 var HOST_PROBE_TIMEOUT_MS2 = 15e3;
-var HANDSHAKE_TIMEOUT_MS2 = 15e3;
 var SOCKET_CLOSE_DEADLINE_MS2 = 1e3;
 var EMPTY_ERROR_CLOSE_GRACE_MS = 50;
 var TunnelError2 = class extends Error {
@@ -15558,8 +17306,11 @@ var TunnelError2 = class extends Error {
 };
 var HostLink = class {
   options;
-  tunnels;
-  tunnelsByHex = /* @__PURE__ */ new Map();
+  channelId;
+  hub;
+  ownedHub;
+  sessions = /* @__PURE__ */ new Map();
+  sessionsByHex = /* @__PURE__ */ new Map();
   socket;
   limits = {};
   serverBinaryRelay = false;
@@ -15580,18 +17331,31 @@ var HostLink = class {
       throw new Error("The computer's device id does not match its identity key.");
     }
     this.options = options;
-    this.tunnels = new HostTunnelController({
-      maxTunnels: options.maxTunnels,
-      maxPendingTunnels: options.maxPendingTunnels,
-      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
-      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
-      getSocket: () => this.socket,
-      sendBinary: (socket, frame) => socket.send(frame),
-      sendText: (socket, frame) => socket.send(frame),
-      getLimits: () => this.limits,
-      handle: (method, params, request) => this.options.handle(method, params, request),
-      onReadyCount: options.onReadyCount
-    });
+    this.channelId = options.channelId ?? "relay";
+    if (options.hub !== void 0) {
+      if (options.hub.hostDeviceId !== options.identity.deviceId || options.hub.hostPublicKey !== options.identity.publicKey) {
+        throw new Error("The shared HostLinkHub identity does not match HostLinkOptions.identity.");
+      }
+      this.hub = options.hub;
+    } else {
+      if (options.admits === void 0 || options.authorize === void 0 || options.handle === void 0) {
+        throw new Error("HostLink requires either a shared hub or admits/authorize/handle callbacks.");
+      }
+      const owned = new HostLinkHub({
+        identity: options.identity,
+        name: options.name,
+        admits: options.admits,
+        authorize: options.authorize,
+        handle: options.handle,
+        maxTunnels: options.maxTunnels,
+        maxPendingTunnels: options.maxPendingTunnels,
+        maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
+        handshakeTimeoutMs: options.handshakeTimeoutMs,
+        onReadyCount: options.onReadyCount
+      });
+      this.ownedHub = owned;
+      this.hub = owned;
+    }
   }
   get status() {
     return this.currentStatus;
@@ -15659,15 +17423,15 @@ var HostLink = class {
   }
   /** Phones with a finished handshake. */
   connectedDevices() {
-    return this.tunnels.connectedDevices();
+    return this.hub.connectedDevices();
   }
   /** Ends every link of a device, for example when the user removes it. */
   disconnect(deviceId) {
-    this.tunnels.disconnect(deviceId);
+    this.hub.disconnect(deviceId);
   }
   /** Tells every connected phone that something changed. */
   emit(event, data, forDevice) {
-    this.tunnels.emit(event, data, forDevice);
+    this.hub.emit(event, data, forDevice);
   }
   setStatus(status) {
     try {
@@ -16326,19 +18090,16 @@ var HostLink = class {
   }
   handleBinaryRelay(bytes) {
     const decoded = decodeBinaryRelayFrame(bytes, this.limits);
-    const tunnel = this.tunnelsByHex.get(decoded.connectionIdHex);
-    if (tunnel === void 0) return;
+    const session = this.sessionsByHex.get(decoded.connectionIdHex);
+    if (session === void 0) return;
     try {
-      if (!tunnel.binaryRelay || tunnel.stage !== "ready" || decoded.counter <= tunnel.lastCounter) {
+      if (!session.binaryRelay || session.stage !== "ready" || decoded.counter <= session.lastCounter) {
         throw new TunnelError2("INVALID_MESSAGE", "Relay frame out of order.");
       }
-      tunnel.lastCounter = decoded.counter;
-      const plain = tunnel.incoming.decode(tunnel.noise.decrypt(decoded.ciphertext));
-      if (plain === void 0) return;
-      const { message, binary } = decodeMessageWithBinary(plain);
-      void this.tunnels.serve(tunnel, message, binary);
+      session.lastCounter = decoded.counter;
+      session.intake?.onCiphertext(decoded.ciphertext);
     } catch (error) {
-      this.dropTunnel(tunnel, error instanceof TunnelError2 ? error.code : "INVALID_MESSAGE");
+      this.dropSession(session, error instanceof TunnelError2 ? error.code : "INVALID_MESSAGE");
     }
   }
   clearAuthError() {
@@ -16413,8 +18174,8 @@ var HostLink = class {
     }
     if (frame.type === "error") {
       if (typeof payload.connectionId === "string") {
-        const tunnel2 = this.tunnels.tunnelFor(payload.connectionId);
-        if (tunnel2 !== void 0) this.dropTunnel(tunnel2, void 0);
+        const session2 = this.sessions.get(payload.connectionId);
+        if (session2 !== void 0) this.dropSession(session2, void 0);
         return false;
       }
       const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "ERROR";
@@ -16427,160 +18188,139 @@ var HostLink = class {
       return true;
     }
     if (frame.type !== "secure.handshake" && frame.type !== "relay") return false;
-    const tunnel = typeof payload.connectionId === "string" ? this.tunnels.tunnelFor(payload.connectionId) : void 0;
-    if (tunnel === void 0) return false;
+    const session = typeof payload.connectionId === "string" ? this.sessions.get(payload.connectionId) : void 0;
+    if (session === void 0) return false;
     try {
       if (payload.targetDeviceId !== this.options.identity.deviceId) throw new TunnelError2("INVALID_MESSAGE", "Frame for another device.");
-      if (frame.type === "secure.handshake") void this.handshake(tunnel, payload);
-      else this.relay(tunnel, payload);
+      if (frame.type === "secure.handshake") {
+        const hs = payload;
+        if (!Number.isSafeInteger(hs.step) || typeof hs.data !== "string") {
+          throw new TunnelError2("INVALID_MESSAGE", "Handshake out of order.");
+        }
+        session.intake?.onHandshake(hs.step, fromBase64Url(hs.data));
+      } else {
+        const relay = payload;
+        if (session.stage !== "ready" || !Number.isSafeInteger(relay.counter) || relay.counter <= session.lastCounter || typeof relay.ciphertext !== "string") {
+          throw new TunnelError2("INVALID_MESSAGE", "Relay frame out of order.");
+        }
+        session.lastCounter = relay.counter;
+        session.intake?.onCiphertext(fromBase64Url(relay.ciphertext));
+      }
     } catch (error) {
-      this.dropTunnel(tunnel, error instanceof TunnelError2 ? error.code : "INVALID_MESSAGE");
+      this.dropSession(session, error instanceof TunnelError2 ? error.code : "INVALID_MESSAGE");
     }
     return false;
   }
   incoming(payload) {
     const { connectionId, clientDeviceId, clientIdentityKey } = payload;
-    if (typeof connectionId !== "string" || connectionId.length === 0) return;
+    const socket = this.socket;
+    if (typeof connectionId !== "string" || connectionId.length === 0 || socket === void 0) return;
     const reject = (code) => this.sendControl("connect.rejected", { connectionId, code, message: code });
-    let validKey = false;
-    try {
-      validKey = typeof clientIdentityKey === "string" && deviceIdFor(clientIdentityKey) === clientDeviceId;
-    } catch {
-    }
-    if (!validKey || this.tunnels.tunnelFor(connectionId) !== void 0) {
+    if (typeof clientDeviceId !== "string" || typeof clientIdentityKey !== "string" || this.sessions.has(connectionId)) {
       reject("INVALID_MESSAGE");
       return;
     }
-    let admitted = false;
-    try {
-      admitted = this.options.admits(clientDeviceId, clientIdentityKey) === true;
-    } catch {
-    }
-    if (!admitted) {
-      reject("NOT_PAIRED");
-      return;
-    }
-    this.tunnels.makePendingRoom(clientDeviceId);
-    const { identity } = this.options;
     const idBytes = this.serverBinaryRelay && payload.binary === true ? uuidToBytes(connectionId) : void 0;
     const idHex = idBytes === void 0 ? void 0 : uuidBytesToHex(idBytes);
-    const tunnel = {
+    if (idHex !== void 0 && this.sessionsByHex.has(idHex)) {
+      reject("INVALID_MESSAGE");
+      return;
+    }
+    const session = {
       connectionId,
       connectionIdBytes: idBytes,
       connectionIdHex: idHex,
       binaryRelay: idBytes !== void 0,
-      binaryRpc: false,
       deviceId: clientDeviceId,
-      identityKey: clientIdentityKey,
-      noise: new NoiseIkSession({
-        role: "responder",
-        localPrivateKey: identity.privateKey,
-        localPublicKey: identity.publicKey,
-        remotePublicKey: clientIdentityKey,
-        prologue: createNoisePrologue(connectionId, identity.deviceId, clientDeviceId)
-      }),
-      stage: "accepted",
-      incoming: new SecureMessageCodec(),
-      outgoing: new SecureMessageCodec(),
+      socket,
+      stage: "pending",
       counter: 0,
       lastCounter: -1,
-      sendTail: Promise.resolve(),
-      calls: /* @__PURE__ */ new Map()
+      closed: false
     };
-    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS2;
-    if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
-      tunnel.handshakeTimer = setTimeout(() => {
-        tunnel.handshakeTimer = void 0;
-        if (tunnel.stage !== "ready") this.dropTunnel(tunnel, "HANDSHAKE_TIMEOUT");
-      }, handshakeTimeoutMs);
-      tunnel.handshakeTimer.unref?.();
+    const carrier = {
+      channelId: this.channelId,
+      connectionId,
+      clientDeviceId,
+      clientIdentityKey,
+      sendHandshake: async (step, data) => {
+        if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
+          throw new Error("The Server connection is not open.");
+        }
+        this.sendControl("secure.handshake", {
+          connectionId: session.connectionId,
+          targetDeviceId: session.deviceId,
+          step,
+          data: toBase64Url(data)
+        });
+        session.stage = "ready";
+      },
+      sendCiphertext: async (ciphertext) => {
+        if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
+          throw new Error("The tunnel closed.");
+        }
+        if (session.binaryRelay && session.connectionIdBytes !== void 0) {
+          const frame = encodeBinaryRelayFrame(session.connectionIdBytes, session.counter, ciphertext, this.limits);
+          await waitForRelayCapacity(session.socket, frame.byteLength);
+          if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
+            throw new Error("The tunnel closed.");
+          }
+          session.socket.send(frame);
+        } else {
+          const frame = encodeControlFrame(createControlFrame("relay", {
+            connectionId: session.connectionId,
+            targetDeviceId: session.deviceId,
+            counter: session.counter,
+            ciphertext: toBase64Url(ciphertext)
+          }), this.limits);
+          await waitForRelayCapacity(session.socket, utf8ByteLength(frame));
+          if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
+            throw new Error("The tunnel closed.");
+          }
+          session.socket.send(frame);
+        }
+        session.counter += 1;
+      },
+      close: (code) => {
+        this.closeSession(session, code);
+      }
+    };
+    const admitted = this.hub.acceptCarrierSession(carrier);
+    if (!admitted.accepted) {
+      reject(admitted.code);
+      return;
     }
-    this.tunnels.pendingTunnels.set(connectionId, tunnel);
-    if (idHex !== void 0) this.tunnelsByHex.set(idHex, tunnel);
-    this.sendControl("connect.accepted", { connectionId, ...tunnel.binaryRelay ? { binary: true } : {} });
-  }
-  async handshake(tunnel, payload) {
+    session.intake = admitted.intake;
+    this.sessions.set(connectionId, session);
+    if (idHex !== void 0) this.sessionsByHex.set(idHex, session);
     try {
-      if (payload.step !== 1 || tunnel.stage !== "accepted" || typeof payload.data !== "string") {
-        throw new TunnelError2("INVALID_MESSAGE", "Handshake out of order.");
-      }
-      tunnel.stage = "handshake";
-      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(fromBase64Url(payload.data)));
-      if (!this.tunnels.reserveReadySlot(tunnel)) throw new TunnelError2("HOST_BUSY", "The computer has no free phone slot.");
-      let allowed;
-      try {
-        if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
-        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
-      } catch (error) {
-        this.dropTunnel(tunnel, "HANDSHAKE_FAILED");
-        throw error;
-      }
-      if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
-      if (!allowed) throw new TunnelError2("NOT_PAIRED", "The phone is not paired.");
-      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
-      const replyHello = {
-        ...this.options.name === void 0 ? {} : { name: this.options.name },
-        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
-      };
-      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
-      if (tunnel.handshakeTimer !== void 0) {
-        clearTimeout(tunnel.handshakeTimer);
-        tunnel.handshakeTimer = void 0;
-      }
-      const replacing = [...this.tunnels.readyTunnels.values()].filter((existing) => existing.deviceId === tunnel.deviceId);
-      this.tunnels.pendingTunnels.delete(tunnel.connectionId);
-      this.tunnels.releaseReadySlot(tunnel);
-      tunnel.stage = "ready";
-      this.tunnels.readyTunnels.set(tunnel.connectionId, tunnel);
-      this.tunnels.notifyReadyCount();
-      this.sendControl("secure.handshake", {
-        connectionId: tunnel.connectionId,
-        targetDeviceId: tunnel.deviceId,
-        step: 2,
-        data: toBase64Url(reply)
-      });
-      for (const existing of replacing) this.dropTunnel(existing, "CONNECTION_REPLACED");
+      this.sendControl("connect.accepted", { connectionId, ...session.binaryRelay ? { binary: true } : {} });
     } catch (error) {
-      this.dropTunnel(tunnel, error instanceof TunnelError2 ? error.code : "HANDSHAKE_FAILED");
+      this.dropSession(session, void 0);
+      throw error;
     }
   }
-  relay(tunnel, payload) {
-    if (tunnel.stage !== "ready" || !Number.isSafeInteger(payload.counter) || payload.counter <= tunnel.lastCounter || typeof payload.ciphertext !== "string") {
-      throw new TunnelError2("INVALID_MESSAGE", "Relay frame out of order.");
+  closeSession(session, code) {
+    if (session.closed) return;
+    session.closed = true;
+    if (this.sessions.get(session.connectionId) === session) this.sessions.delete(session.connectionId);
+    if (session.connectionIdHex !== void 0 && this.sessionsByHex.get(session.connectionIdHex) === session) {
+      this.sessionsByHex.delete(session.connectionIdHex);
     }
-    tunnel.lastCounter = payload.counter;
-    const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)));
-    if (plain === void 0) return;
-    const { message, binary } = decodeMessageWithBinary(plain);
-    void this.tunnels.serve(tunnel, message, binary);
-  }
-  dropTunnel(tunnel, code) {
-    const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
-    const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel;
-    if (!wasPending && !wasReady) return;
-    if (tunnel.handshakeTimer !== void 0) {
-      clearTimeout(tunnel.handshakeTimer);
-      tunnel.handshakeTimer = void 0;
-    }
-    this.tunnels.releaseReadySlot(tunnel);
-    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.connectionId);
-    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.connectionId);
-    if (tunnel.connectionIdHex !== void 0) this.tunnelsByHex.delete(tunnel.connectionIdHex);
-    if (wasReady) this.tunnels.notifyReadyCount();
-    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
-    tunnel.calls.clear();
-    tunnel.noise.destroy();
-    tunnel.incoming.reset();
-    tunnel.outgoing.reset();
-    if (code !== void 0) {
+    if (code !== void 0 && this.socket === session.socket && session.socket.readyState === 1) {
       try {
-        this.sendControl("connect.rejected", { connectionId: tunnel.connectionId, code, message: code });
+        this.sendControl("connect.rejected", { connectionId: session.connectionId, code, message: code });
       } catch {
       }
     }
   }
+  dropSession(session, code) {
+    const intake = session.intake;
+    this.closeSession(session, code);
+    intake?.onClosed(code);
+  }
   dropAll() {
-    for (const tunnel of [...this.tunnels.pendingTunnels.values(), ...this.tunnels.readyTunnels.values()]) this.dropTunnel(tunnel, void 0);
+    for (const session of [...this.sessions.values()]) this.dropSession(session, void 0);
   }
   sendControl(type, payload) {
     if (this.socket?.readyState !== 1) throw new Error("The Server connection is not open.");
@@ -17580,6 +19320,13 @@ function constantTimeEqual2(a, b) {
 }
 
 // src/relay-transport.ts
+var EMPTY_ERROR_CLOSE_GRACE_MS2 = 50;
+function relayAbortedError(reason) {
+  return Object.assign(
+    new Error("Relay connection aborted", reason === void 0 ? void 0 : { cause: reason }),
+    { code: "LINK_ABORTED" }
+  );
+}
 var RelayTransport = class extends BaseTransport {
   handshakeHandlers = /* @__PURE__ */ new Set();
   socket;
@@ -17616,7 +19363,8 @@ var RelayTransport = class extends BaseTransport {
     this.url = url;
     this.options = options;
   }
-  async connect() {
+  async connect(signal) {
+    if (signal?.aborted) throw relayAbortedError(signal.reason);
     if (this.socket !== void 0 || this.connecting) return;
     const gen = ++this.connectGen;
     let prefetchedToken = this.options.accountToken;
@@ -17628,14 +19376,18 @@ var RelayTransport = class extends BaseTransport {
           const finish = (err, value) => {
             if (settled) return;
             settled = true;
-            if (this.abortPreConnect === onAbort) this.abortPreConnect = void 0;
+            signal?.removeEventListener("abort", onSignalAbort);
+            if (this.abortPreConnect === onCloseAbort) this.abortPreConnect = void 0;
             if (err !== void 0) reject(err);
             else resolve(value);
           };
-          const onAbort = () => finish(Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" }));
-          this.abortPreConnect = onAbort;
+          const onCloseAbort = () => finish(Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" }));
+          const onSignalAbort = () => finish(relayAbortedError(signal?.reason));
+          this.abortPreConnect = onCloseAbort;
+          signal?.addEventListener("abort", onSignalAbort, { once: true });
           void Promise.resolve().then(() => this.options.getAccountToken()).then((token) => finish(void 0, token || this.options.accountToken)).catch(() => finish(void 0, this.options.accountToken));
         });
+        if (signal?.aborted) throw relayAbortedError(signal.reason);
         if (this.connectGen !== gen) {
           throw Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" });
         }
@@ -17644,6 +19396,7 @@ var RelayTransport = class extends BaseTransport {
         if (this.connectGen === gen) this.connecting = false;
       }
     }
+    if (signal?.aborted) throw relayAbortedError(signal.reason);
     this.socket = this.options.createSocket?.(this.url) ?? new WebSocket(this.url);
     this.controlFrameLimits = {};
     this.relayCounter = 0;
@@ -17656,6 +19409,11 @@ var RelayTransport = class extends BaseTransport {
     this.socket.binaryType = "arraybuffer";
     let opened = false;
     let upgradeError = false;
+    let abortedBySignal = false;
+    const onConnectSignalAbort = () => {
+      abortedBySignal = true;
+      this.failConnection(relayAbortedError(signal?.reason));
+    };
     try {
       await new Promise((resolve, reject) => {
         this.readyResolve = resolve;
@@ -17670,6 +19428,13 @@ var RelayTransport = class extends BaseTransport {
         let ended = false;
         let suspendGraceUsed = false;
         let watchdog;
+        let emptyErrorTimer;
+        const clearEmptyErrorTimer = () => {
+          if (emptyErrorTimer !== void 0) {
+            clearTimeout(emptyErrorTimer);
+            emptyErrorTimer = void 0;
+          }
+        };
         const detachHandlers = () => {
           socket.onopen = null;
           socket.onmessage = null;
@@ -17679,6 +19444,7 @@ var RelayTransport = class extends BaseTransport {
         const endSocket = (reason, emit = true) => {
           if (ended) return;
           ended = true;
+          clearEmptyErrorTimer();
           detachHandlers();
           if (reason !== void 0) this.closeReason = reason;
           socket.close();
@@ -17695,10 +19461,16 @@ var RelayTransport = class extends BaseTransport {
           if (emit) this.emitClose();
         };
         this.endCurrent = endSocket;
+        signal?.addEventListener("abort", onConnectSignalAbort, { once: true });
+        if (signal?.aborted) {
+          onConnectSignalAbort();
+          return;
+        }
         this.lastHeard = Date.now();
         this.clearProbe();
         socket.onmessage = (event) => {
           if (!stale()) {
+            clearEmptyErrorTimer();
             this.lastHeard = Date.now();
             suspendGraceUsed = false;
             this.clearProbe();
@@ -17726,16 +19498,24 @@ var RelayTransport = class extends BaseTransport {
           if (stale()) return;
           const httpCode = extractHttpCapacityCode(event);
           if (httpCode !== void 0) {
+            clearEmptyErrorTimer();
             this.failConnection(Object.assign(new Error(relayErrorMessage(httpCode)), { code: httpCode }));
             return;
           }
           if (!opened) upgradeError = true;
-          this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: "SERVER_UNREACHABLE" }));
+          if (emptyErrorTimer !== void 0) return;
+          emptyErrorTimer = setTimeout(() => {
+            emptyErrorTimer = void 0;
+            if (stale() || ended) return;
+            this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: "SERVER_UNREACHABLE" }));
+          }, EMPTY_ERROR_CLOSE_GRACE_MS2);
+          emptyErrorTimer.unref?.();
         };
         socket.onclose = (event) => {
           if (ended) return;
           if (this.socket !== void 0 && stale()) return;
           ended = true;
+          clearEmptyErrorTimer();
           detachHandlers();
           if (watchdog !== void 0) clearInterval(watchdog);
           this.clearProbe();
@@ -17788,26 +19568,34 @@ var RelayTransport = class extends BaseTransport {
         watchdog.unref?.();
       });
     } catch (error) {
+      if (abortedBySignal || signal?.aborted) {
+        throw relayAbortedError(signal?.reason);
+      }
       if (upgradeError && this.connectGen === gen && error?.code === "SERVER_UNREACHABLE" && this.options.probeCapacity !== false) {
         const probeController = new AbortController();
         const onAbort = () => probeController.abort();
         this.connecting = true;
         this.abortPreConnect = onAbort;
+        signal?.addEventListener("abort", onAbort, { once: true });
         try {
           const probed = await probeRelayCapacity(this.url, {
             fetchFn: this.options.fetch,
             signal: probeController.signal,
             timeoutMs: Math.min(1500, this.options.handshakeTimeoutMs ?? 1e4)
           });
+          if (signal?.aborted) throw relayAbortedError(signal.reason);
           if (probed !== void 0 && this.connectGen === gen) {
             throw Object.assign(new Error(relayErrorMessage(probed)), { code: probed });
           }
         } finally {
+          signal?.removeEventListener("abort", onAbort);
           if (this.abortPreConnect === onAbort) this.abortPreConnect = void 0;
           if (this.connectGen === gen) this.connecting = false;
         }
       }
       throw error;
+    } finally {
+      signal?.removeEventListener("abort", onConnectSignalAbort);
     }
   }
   async send(data) {
@@ -17920,7 +19708,16 @@ var RelayTransport = class extends BaseTransport {
   }
   getStats() {
     const connected = this.socket?.readyState === 1;
-    return { mode: connected ? "Relay" : "Disconnected", connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived };
+    const meta = this.options.statsMeta;
+    return {
+      mode: connected ? meta?.mode ?? "Relay" : "Disconnected",
+      connected,
+      bytesSent: this.bytesSent,
+      bytesReceived: this.bytesReceived,
+      ...meta?.channelId !== void 0 ? { channelId: meta.channelId } : {},
+      ...meta?.channelType !== void 0 ? { channelType: meta.channelType } : {},
+      ...meta?.driver !== void 0 ? { driver: meta.driver } : {}
+    };
   }
   offeredCapabilities() {
     return this.options.capabilities ?? [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY];
@@ -18030,8 +19827,9 @@ var RelayTransport = class extends BaseTransport {
     }
     reject(error);
     const end = this.endCurrent;
+    const abortReason = error?.code === "LINK_ABORTED" ? error : void 0;
     if (end !== void 0) {
-      end(void 0, false);
+      end(abortReason, false);
       return;
     }
     this.socket?.close();
@@ -18049,315 +19847,174 @@ function toUint8Array2(raw) {
   if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
   return void 0;
 }
-
-// src/rpc-client.ts
-var RpcClientError = class extends Error {
-  code;
-  constructor(code, message, options) {
-    super(message, options);
-    this.code = code;
-    this.name = "RpcClientError";
+async function probeRelayEndpoint(url, options) {
+  const now = options.now ?? Date.now;
+  const startedAt = now();
+  const elapsed = () => Math.max(0, now() - startedAt);
+  if (options.signal?.aborted) {
+    return { reachable: false, kind: "relay-server", code: "LINK_ABORTED", rttMs: 0 };
   }
-};
-var RpcClient = class {
-  pending = /* @__PURE__ */ new Map();
-  eventHandlers = /* @__PURE__ */ new Set();
-  closeHandlers = /* @__PURE__ */ new Set();
-  unsubscribeTransport;
-  unsubscribeClose;
-  closeNotified = false;
-  transport;
-  timeoutMs;
-  constructor(transport, timeoutMs = 3e4) {
-    this.transport = transport;
-    this.timeoutMs = timeoutMs;
-  }
-  async connect() {
-    if (this.unsubscribeTransport !== void 0) return;
-    this.closeNotified = false;
-    this.unsubscribeTransport = this.transport.onMessage((data) => this.handleMessage(data));
-    this.unsubscribeClose = this.transport.onClose?.(() => this.handleTransportClose());
-    try {
-      await this.transport.connect();
-    } catch (error) {
-      this.unsubscribeTransport();
-      this.unsubscribeTransport = void 0;
-      this.unsubscribeClose?.();
-      this.unsubscribeClose = void 0;
-      throw error;
-    }
-  }
-  supportsBinary() {
-    return this.transport.supportsBinary?.() === true;
-  }
-  rpc(method, params, options = {}) {
-    return this.sendRpc(method, params, void 0, false, options);
-  }
-  rpcBinary(method, params, binary, options = {}) {
-    if (binary !== void 0 && !this.supportsBinary()) {
-      return Promise.reject(new RpcClientError("RPC_ABORTED", `RPC ${method} requires binary support`));
-    }
-    return this.sendRpc(method, params, binary, true, options);
-  }
-  sendRpc(method, params, binary, binaryResult, options) {
-    const { signal } = options;
-    if (signal?.aborted) return Promise.reject(rpcAbortedError(method, signal.reason));
-    const timeoutMs = validTimeout(options.timeoutMs) ?? this.timeoutMs;
-    const request = createRpcRequest(method, params);
-    const result = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.rejectPending(request.id, new RpcClientError("RPC_TIMEOUT", `RPC ${method} timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-      const pending = { method, binaryResult, resolve, reject, timer };
-      if (signal !== void 0) {
-        const onAbort = () => {
-          if (this.pending.get(request.id) === pending) this.rejectPending(request.id, rpcAbortedError(method, signal.reason));
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-        pending.removeAbort = () => signal.removeEventListener("abort", onAbort);
-      }
-      this.pending.set(request.id, pending);
-    });
-    try {
-      this.transport.send(encodeMessage(request, binary)).catch((error) => this.rejectPending(request.id, sendError(error)));
-    } catch (error) {
-      this.rejectPending(request.id, sendError(error));
-    }
-    return result;
-  }
-  onEvent(handler) {
-    this.eventHandlers.add(handler);
-    return () => this.eventHandlers.delete(handler);
-  }
-  onClose(handler) {
-    this.closeHandlers.add(handler);
-    if (this.closeNotified) {
-      queueMicrotask(() => {
-        if (this.closeHandlers.has(handler)) handler();
-      });
-    }
-    return () => this.closeHandlers.delete(handler);
-  }
-  get closeReason() {
-    return this.transport.closeReason;
-  }
-  getStats() {
-    return this.transport.getStats();
-  }
-  probe(timeoutMs) {
-    this.transport.probe?.(timeoutMs);
-  }
-  async close() {
-    this.unsubscribeTransport?.();
-    this.unsubscribeTransport = void 0;
-    this.unsubscribeClose?.();
-    this.unsubscribeClose = void 0;
-    this.rejectAll((pending) => new RpcClientError("CLIENT_CLOSED", `RPC ${pending.method} ended because the client closed`));
-    this.notifyClose();
-    await this.transport.close();
-  }
-  handleTransportClose() {
-    this.rejectAll((pending) => new RpcClientError("TRANSPORT_CLOSED", `RPC ${pending.method} ended because the link closed`));
-    this.notifyClose();
-  }
-  handleMessage(data) {
-    const { message, binary } = decodeMessageWithBinary(data);
-    if (message.type === "rpc.response") {
-      const payload = message.payload;
-      const pending = this.takePending(payload.requestId);
-      if (pending !== void 0) {
-        pending.resolve(pending.binaryResult ? { result: payload.result, binary } : payload.result);
-      }
-    } else if (message.type === "rpc.error") {
-      const payload = message.payload;
-      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code, source: "rpc" }));
-    } else if (message.type === "event") {
-      for (const handler of this.eventHandlers) handler(message.payload);
-    }
-  }
-  takePending(requestId) {
-    const pending = this.pending.get(requestId);
-    if (pending === void 0) return void 0;
-    this.pending.delete(requestId);
-    clearTimeout(pending.timer);
-    pending.removeAbort?.();
-    return pending;
-  }
-  rejectPending(requestId, error) {
-    this.takePending(requestId)?.reject(error);
-  }
-  rejectAll(createError) {
-    for (const requestId of [...this.pending.keys()]) {
-      const pending = this.takePending(requestId);
-      if (pending !== void 0) pending.reject(createError(pending));
-    }
-  }
-  notifyClose() {
-    if (this.closeNotified) return;
-    this.closeNotified = true;
-    for (const handler of this.closeHandlers) handler();
-  }
-};
-function rpcAbortedError(method, reason) {
-  return new RpcClientError("RPC_ABORTED", `RPC ${method} was aborted`, reason === void 0 ? void 0 : { cause: reason });
-}
-function validTimeout(value) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 2147483647 ? value : void 0;
-}
-function sendError(error) {
-  return error instanceof Error ? error : new Error("link send failed", { cause: error });
-}
-
-// src/secure-transport.ts
-var SecureTransport = class {
-  noise;
-  unsubscribeInner;
-  incoming = new SecureMessageCodec();
-  outgoing = new SecureMessageCodec();
-  closed = false;
-  sendTail = Promise.resolve();
-  inner;
-  identity;
-  host;
-  options;
-  remoteHello;
-  constructor(inner, identity, host, options = {}) {
-    this.inner = inner;
-    this.identity = identity;
-    this.host = host;
-    this.options = options;
-    if (host.identityKey.length === 0) throw new Error("The paired computer has no identity key.");
-  }
-  async connect() {
-    this.closed = false;
-    this.incoming.reset();
-    this.outgoing.reset();
-    await this.inner.connect();
-    const info = this.inner.connectionInfo();
-    if (info.localDeviceId !== this.identity.deviceId || info.remoteDeviceId !== this.host.deviceId) {
-      await this.inner.close();
-      throw new Error("The Server connected this phone to a different device.");
-    }
-    const noise = new NoiseIkSession({
-      role: "initiator",
-      localPrivateKey: this.identity.privateKey,
-      localPublicKey: this.identity.publicKey,
-      remotePublicKey: this.host.identityKey,
-      prologue: createNoisePrologue(info.connectionId, this.host.deviceId, this.identity.deviceId)
-    });
-    this.noise = noise;
-    try {
-      const localHello = {
-        ...this.options.hello,
-        features: this.options.hello?.features ?? [BINARY_RPC_FEATURE]
+  const timeoutMs = Math.max(100, options.timeoutMs ?? 3e3);
+  const deadline = startedAt + timeoutMs;
+  let token = options.accountToken;
+  if (options.getAccountToken !== void 0) {
+    const tokenTimeout = Math.max(100, deadline - now());
+    token = await new Promise((resolve) => {
+      let settled = false;
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        options.signal?.removeEventListener("abort", onAbort);
+        resolve(value);
       };
-      const reply = await waitForResponder(this.inner, noise, encodeHandshakeHello(localHello), this.options.handshakeTimeoutMs ?? 1e4);
-      this.remoteHello = decodeHandshakeHello(reply);
-    } catch (error) {
-      noise.destroy();
-      this.noise = void 0;
-      await this.inner.close();
-      throw error;
-    }
-  }
-  /** Noise counters and fragment ids are not re-entrant, so sends run one at a time. */
-  async send(data) {
-    const run = this.sendTail.then(() => this.sendNow(data));
-    this.sendTail = run.catch(() => void 0);
-    return run;
-  }
-  onMessage(cb) {
-    this.unsubscribeInner?.();
-    this.unsubscribeInner = this.inner.onMessage((data) => {
-      const noise = this.noise;
-      if (noise === void 0 || !noise.complete || this.closed) return;
-      let message;
-      try {
-        message = this.incoming.decode(noise.decrypt(data));
-      } catch {
-        void this.close();
-        return;
-      }
-      if (message !== void 0) cb(message);
+      const onAbort = () => done(void 0);
+      const timer = setTimeout(() => done(options.accountToken), tokenTimeout);
+      timer.unref?.();
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      void Promise.resolve().then(() => options.getAccountToken()).then((value) => done(value || options.accountToken)).catch(() => done(options.accountToken));
     });
-    return () => {
-      this.unsubscribeInner?.();
-      this.unsubscribeInner = void 0;
-    };
-  }
-  onClose(handler) {
-    return this.inner.onClose?.(handler) ?? (() => void 0);
-  }
-  get closeReason() {
-    return this.inner.closeReason;
-  }
-  probe(timeoutMs) {
-    this.inner.probe?.(timeoutMs);
-  }
-  async close() {
-    if (this.closed) return;
-    this.closed = true;
-    this.unsubscribeInner?.();
-    this.unsubscribeInner = void 0;
-    this.incoming.reset();
-    this.outgoing.reset();
-    this.noise?.destroy();
-    this.noise = void 0;
-    await this.inner.close();
-  }
-  getStats() {
-    return this.inner.getStats();
-  }
-  /** Whether both sides negotiated raw binary sidecar RPC payloads over Noise. */
-  supportsBinary() {
-    return this.remoteHello?.features?.includes(BINARY_RPC_FEATURE) === true;
-  }
-  /** What the computer said about itself in the handshake, such as its name. */
-  hostHello() {
-    return this.remoteHello;
-  }
-  async sendNow(data) {
-    const plaintextFrames = this.outgoing.encode(data);
-    try {
-      for (const plaintext of plaintextFrames) await this.inner.send(this.requireNoise().encrypt(plaintext));
-    } catch (error) {
-      await this.close().catch(() => void 0);
-      throw error;
+    if (options.signal?.aborted) {
+      return { reachable: false, kind: "relay-server", code: "LINK_ABORTED", rttMs: elapsed() };
     }
   }
-  requireNoise() {
-    if (this.noise === void 0 || !this.noise.complete || this.closed) throw new Error("The secure channel is not connected.");
-    return this.noise;
+  const remainingMs = deadline - now();
+  if (remainingMs <= 0) {
+    return { reachable: false, kind: "relay-server", code: "CONNECT_TIMEOUT", rttMs: elapsed() };
   }
-};
-async function waitForResponder(inner, noise, hello, timeoutMs) {
-  return await new Promise((resolve, reject) => {
+  const offered = options.capabilities ?? [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY];
+  return await new Promise((resolve) => {
     let settled = false;
-    const timer = setTimeout(() => finish(new Error("The secure handshake timed out.")), timeoutMs);
-    const unsubscribe = inner.onHandshake((step, data) => {
-      if (settled) return;
-      try {
-        if (step !== 2) throw new Error("The secure handshake arrived out of order.");
-        const reply = noise.readHandshake(data);
-        if (!noise.complete) throw new Error("The secure handshake did not complete.");
-        finish(void 0, reply);
-      } catch (error) {
-        finish(error instanceof Error ? error : new Error("The secure handshake failed."));
-      }
-    });
-    const finish = (error, reply = new Uint8Array()) => {
+    let socket;
+    let emptyErrorTimer;
+    const finish = (result) => {
       if (settled) return;
       settled = true;
+      if (emptyErrorTimer !== void 0) {
+        clearTimeout(emptyErrorTimer);
+        emptyErrorTimer = void 0;
+      }
       clearTimeout(timer);
-      unsubscribe();
-      unsubscribeClose?.();
-      if (error === void 0) resolve(reply);
-      else reject(error);
+      options.signal?.removeEventListener("abort", onAbort);
+      if (socket !== void 0) {
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+        closeSocketWithHardDeadline(socket, 1e3, "probe", 500);
+      }
+      resolve(result);
     };
-    const unsubscribeClose = inner.onClose?.(() => finish(inner.closeReason ?? new Error("The link closed during the secure handshake.")));
-    inner.sendHandshake(1, noise.writeHandshake(hello)).catch((error) => {
-      finish(error instanceof Error ? error : new Error("The secure handshake failed."));
-    });
+    const onAbort = () => finish({ reachable: false, kind: "relay-server", code: "LINK_ABORTED", rttMs: elapsed() });
+    const timer = setTimeout(
+      () => finish({ reachable: false, kind: "relay-server", code: "CONNECT_TIMEOUT", rttMs: elapsed() }),
+      remainingMs
+    );
+    timer.unref?.();
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      socket = options.createSocket?.(url) ?? new WebSocket(url);
+      socket.binaryType = "arraybuffer";
+    } catch {
+      finish({ reachable: false, kind: "relay-server", code: "SERVER_UNREACHABLE", rttMs: elapsed() });
+      return;
+    }
+    socket.onopen = () => {
+      if (settled || socket === void 0 || socket.readyState !== 1) return;
+      try {
+        socket.send(encodeControlFrame(createControlFrame("hello", {
+          role: "client",
+          deviceId: options.deviceId,
+          identityKey: options.identityKey,
+          accessToken: options.accessToken,
+          ...token ? { accountToken: token } : {},
+          protocols: [PROTOCOL_VERSION],
+          capabilities: offered
+        })));
+      } catch {
+        finish({ reachable: false, kind: "relay-server", code: "SERVER_UNREACHABLE", rttMs: elapsed() });
+      }
+    };
+    socket.onmessage = (event) => {
+      if (settled) return;
+      if (typeof event.data !== "string") {
+        finish({ reachable: false, kind: "relay-server", code: "INVALID_MESSAGE", rttMs: elapsed() });
+        return;
+      }
+      try {
+        const frame = decodeControlFrame(event.data);
+        if (frame.type === "hello.ack") {
+          const payload = frame.payload;
+          if (payload.protocol !== PROTOCOL_VERSION) {
+            finish({ reachable: false, kind: "relay-server", code: "UNSUPPORTED_PROTOCOL", rttMs: elapsed() });
+            return;
+          }
+          const negotiated = acceptNegotiatedCapabilities(offered, payload.capabilities);
+          if (!negotiated.includes(RELAY_CAPABILITY)) {
+            finish({ reachable: false, kind: "relay-server", code: "UNSUPPORTED_PROTOCOL", rttMs: elapsed() });
+            return;
+          }
+          const serverVersion = typeof payload.serverVersion === "string" && payload.serverVersion.length > 0 ? payload.serverVersion : void 0;
+          const kind = serverVersion?.startsWith("ds-bot-direct/") ? "direct-host" : "relay-server";
+          finish({
+            reachable: true,
+            kind,
+            rttMs: elapsed(),
+            ...serverVersion !== void 0 ? { serverVersion } : {},
+            authRequired: false
+          });
+          return;
+        }
+        if (frame.type === "error" || frame.type === "connect.rejected") {
+          const payload = frame.payload;
+          const code = typeof payload.code === "string" && payload.code.length > 0 ? payload.code : "SERVER_UNREACHABLE";
+          if (isAccountAuthError({ code })) {
+            finish({ reachable: true, kind: "relay-server", rttMs: elapsed(), authRequired: true, code });
+            return;
+          }
+          finish({ reachable: false, kind: "relay-server", rttMs: elapsed(), code });
+        }
+      } catch {
+        finish({ reachable: false, kind: "relay-server", code: "INVALID_MESSAGE", rttMs: elapsed() });
+      }
+    };
+    socket.onerror = (event) => {
+      if (settled) return;
+      const httpCode = extractHttpCapacityCode(event);
+      if (httpCode !== void 0) {
+        finish({
+          reachable: false,
+          kind: "relay-server",
+          rttMs: elapsed(),
+          code: httpCode
+        });
+        return;
+      }
+      if (emptyErrorTimer !== void 0) return;
+      emptyErrorTimer = setTimeout(() => {
+        emptyErrorTimer = void 0;
+        finish({
+          reachable: false,
+          kind: "relay-server",
+          rttMs: elapsed(),
+          code: "SERVER_UNREACHABLE"
+        });
+      }, EMPTY_ERROR_CLOSE_GRACE_MS2);
+      emptyErrorTimer.unref?.();
+    };
+    socket.onclose = (event) => {
+      const reasonCode = relayErrorCodeFromText(event?.reason);
+      if (reasonCode !== void 0 && isAccountAuthError({ code: reasonCode })) {
+        finish({ reachable: true, kind: "relay-server", rttMs: elapsed(), authRequired: true, code: reasonCode });
+        return;
+      }
+      finish({
+        reachable: false,
+        kind: "relay-server",
+        rttMs: elapsed(),
+        code: reasonCode ?? "SERVER_UNREACHABLE"
+      });
+    };
   });
 }
 
@@ -18464,7 +20121,6 @@ var SERVER_VERSION = "ds-bot-direct/0.1.0";
 var HEARTBEAT_MS = 25e3;
 var HELLO_TIMEOUT_MS = 1e4;
 var CONNECT_TIMEOUT_MS = 15e3;
-var HANDSHAKE_TIMEOUT_MS3 = 15e3;
 var SOCKET_CLOSE_DEADLINE_MS3 = 250;
 var LIMITS = {
   maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
@@ -18479,7 +20135,9 @@ var DirectError = class extends Error {
 };
 var DirectHostLink = class {
   options;
-  tunnels;
+  channelId;
+  hub;
+  ownedHub;
   upgradeRejector;
   server;
   wss;
@@ -18505,18 +20163,31 @@ var DirectHostLink = class {
       throw new Error("The computer's device id does not match its identity key.");
     }
     this.options = { ...options, host: options.host.trim() };
-    this.tunnels = new HostTunnelController({
-      maxTunnels: options.maxTunnels,
-      maxPendingTunnels: options.maxPendingTunnels,
-      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
-      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
-      getSocket: (tunnel) => tunnel.ws.readyState === import_websocket.default.OPEN ? tunnel.ws : void 0,
-      sendBinary: (socket, frame) => socket.send(frame, { binary: true }),
-      sendText: (socket, frame) => socket.send(frame),
-      getLimits: () => LIMITS,
-      handle: (method, params, request) => this.options.handle(method, params, request),
-      onReadyCount: options.onReadyCount
-    });
+    this.channelId = options.channelId ?? "direct";
+    if (options.hub !== void 0) {
+      if (options.hub.hostDeviceId !== options.identity.deviceId || options.hub.hostPublicKey !== options.identity.publicKey) {
+        throw new Error("The shared HostLinkHub identity does not match DirectHostLinkOptions.identity.");
+      }
+      this.hub = options.hub;
+    } else {
+      if (options.admits === void 0 || options.authorize === void 0 || options.handle === void 0) {
+        throw new Error("DirectHostLink requires either a shared hub or admits/authorize/handle callbacks.");
+      }
+      const owned = new HostLinkHub({
+        identity: options.identity,
+        name: options.name,
+        admits: options.admits,
+        authorize: options.authorize,
+        handle: options.handle,
+        maxTunnels: options.maxTunnels,
+        maxPendingTunnels: options.maxPendingTunnels,
+        maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
+        handshakeTimeoutMs: options.handshakeTimeoutMs,
+        onReadyCount: options.onReadyCount
+      });
+      this.ownedHub = owned;
+      this.hub = owned;
+    }
     this.upgradeRejector = createUpgradeRejector(options.upgradeRejectTimeoutMs);
   }
   get status() {
@@ -18675,13 +20346,13 @@ var DirectHostLink = class {
     }
   }
   connectedDevices() {
-    return this.tunnels.connectedDevices();
+    return this.hub.connectedDevices();
   }
   disconnect(deviceId) {
-    this.tunnels.disconnect(deviceId);
+    this.hub.disconnect(deviceId);
   }
   emit(event, data, forDevice) {
-    this.tunnels.emit(event, data, forDevice);
+    this.hub.emit(event, data, forDevice);
   }
   setStatus(status) {
     transitionHostStatus(this.currentStatus, status, (next) => {
@@ -18689,7 +20360,7 @@ var DirectHostLink = class {
     }, this.statusWaiters, this.options.onStatus);
   }
   maxPhysicalSockets() {
-    return this.tunnels.readyLimit() * 4;
+    return positiveLimit(this.options.maxTunnels, 16) * 4;
   }
   maxAdmissionOverdrafts() {
     return Math.min(4, this.maxPhysicalSockets());
@@ -18723,10 +20394,9 @@ var DirectHostLink = class {
     let bestWeight = 0;
     for (const peer of this.peers) {
       if (peer.retired || address !== void 0 && peer.address !== address) continue;
-      const tunnel = peer.tunnel;
-      const pending = tunnel !== void 0 && this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
-      if (tunnel !== void 0 && !pending) continue;
-      const weight = tunnel === void 0 ? 0 : 1;
+      const session = peer.session;
+      if (session !== void 0 && session.stage !== "pending") continue;
+      const weight = session === void 0 ? 0 : 1;
       if (best === void 0 || weight < bestWeight || weight === bestWeight && peer.acceptedAt < best.acceptedAt) {
         best = peer;
         bestWeight = weight;
@@ -18914,10 +20584,10 @@ Connection: close\r
     if (peer.retired || !this.peers.has(peer)) return;
     try {
       if (isBinary) {
-        if (!peer.helloDone || !peer.binaryRelay || peer.tunnel === void 0 || !peer.tunnel.binaryRelay) {
+        if (!peer.helloDone || !peer.binaryRelay || peer.session === void 0 || !peer.session.binaryRelay || peer.session.stage !== "ready") {
           throw new DirectError("INVALID_MESSAGE", "Control frames must be text JSON.");
         }
-        this.handleBinaryRelay(peer.tunnel, rawToUint8Array(raw));
+        this.handleBinaryRelay(peer.session, rawToUint8Array(raw));
         return;
       }
       const text = typeof raw === "string" ? raw : Buffer.isBuffer(raw) ? raw.toString("utf8") : Buffer.concat(raw).toString("utf8");
@@ -18931,8 +20601,8 @@ Connection: close\r
     } catch (error) {
       const code = error instanceof DirectError ? error.code : "INVALID_MESSAGE";
       const message = error instanceof Error ? error.message : String(error);
-      if (peer.tunnel !== void 0) {
-        this.dropTunnel(peer.tunnel, code);
+      if (peer.session !== void 0) {
+        this.dropSession(peer.session, code);
       } else {
         try {
           this.sendControl(peer.ws, "error", { code, message });
@@ -18970,7 +20640,7 @@ Connection: close\r
     if (Number.isFinite(connectTimeoutMs) && connectTimeoutMs > 0) {
       peer.connectTimer = setTimeout(() => {
         peer.connectTimer = void 0;
-        if (peer.tunnel === void 0) this.gracefulClosePeer(peer, 4001, "CONNECT_TIMEOUT");
+        if (peer.session === void 0) this.gracefulClosePeer(peer, 4001, "CONNECT_TIMEOUT");
       }, connectTimeoutMs);
       peer.connectTimer.unref();
     }
@@ -19002,19 +20672,23 @@ Connection: close\r
       this.handleConnectRequest(peer, frame.payload);
       return;
     }
-    const tunnel = peer.tunnel;
-    if (tunnel === void 0 || payload.connectionId !== tunnel.connectionId) {
+    const session = peer.session;
+    if (session === void 0 || payload.connectionId !== session.connectionId) {
       throw new DirectError("CONNECTION_NOT_FOUND", "Unknown connection.");
     }
     if (payload.targetDeviceId !== this.options.identity.deviceId) {
       throw new DirectError("INVALID_MESSAGE", "Frame targets another host.");
     }
     if (frame.type === "secure.handshake") {
-      void this.handleHandshake(tunnel, frame.payload);
+      const hs = frame.payload;
+      if (!Number.isSafeInteger(hs.step) || typeof hs.data !== "string") {
+        throw new DirectError("INVALID_MESSAGE", "Handshake out of order.");
+      }
+      session.intake?.onHandshake(hs.step, fromBase64Url(hs.data));
       return;
     }
     if (frame.type === "relay") {
-      this.handleRelay(tunnel, frame.payload);
+      this.handleRelay(session, frame.payload);
       return;
     }
     throw new DirectError("INVALID_MESSAGE", "Unexpected frame type.");
@@ -19026,158 +20700,126 @@ Connection: close\r
     }
     const clientDeviceId = peer.deviceId;
     const clientIdentityKey = peer.identityKey;
-    if (peer.tunnel !== void 0) {
-      this.dropTunnel(peer.tunnel, "INVALID_MESSAGE");
+    if (peer.session !== void 0) {
+      this.dropSession(peer.session, "INVALID_MESSAGE");
       return;
     }
     const connectionId = randomUUID();
-    if (!this.options.admits(clientDeviceId, clientIdentityKey)) {
-      this.sendControl(peer.ws, "connect.rejected", { connectionId, code: "NOT_PAIRED", message: "NOT_PAIRED" });
+    const idBytes = peer.binaryRelay ? uuidToBytes(connectionId) : void 0;
+    const idHex = idBytes === void 0 ? void 0 : uuidBytesToHex(idBytes);
+    const session = {
+      connectionId,
+      connectionIdBytes: idBytes,
+      connectionIdHex: idHex,
+      binaryRelay: idBytes !== void 0,
+      peer,
+      stage: "pending",
+      counter: 0,
+      lastCounter: -1,
+      closed: false
+    };
+    const carrier = {
+      channelId: this.channelId,
+      connectionId,
+      clientDeviceId,
+      clientIdentityKey,
+      sendHandshake: async (step, data) => {
+        if (session.closed || peer.retired || peer.ws.readyState !== import_websocket.default.OPEN) {
+          throw new Error("The client connection is not open.");
+        }
+        this.sendControl(peer.ws, "secure.handshake", {
+          connectionId: session.connectionId,
+          targetDeviceId: clientDeviceId,
+          step,
+          data: toBase64Url(data)
+        });
+        session.stage = "ready";
+      },
+      sendCiphertext: async (ciphertext) => {
+        if (session.closed || peer.retired || peer.ws.readyState !== import_websocket.default.OPEN) {
+          throw new Error("The tunnel closed.");
+        }
+        if (session.binaryRelay && session.connectionIdBytes !== void 0) {
+          const frame = encodeBinaryRelayFrame(session.connectionIdBytes, session.counter, ciphertext, LIMITS);
+          await waitForRelayCapacity(peer.ws, frame.byteLength);
+          if (session.closed || peer.retired || peer.ws.readyState !== import_websocket.default.OPEN) {
+            throw new Error("The tunnel closed.");
+          }
+          peer.ws.send(frame, { binary: true });
+        } else {
+          const frame = encodeControlFrame(createControlFrame("relay", {
+            connectionId: session.connectionId,
+            targetDeviceId: clientDeviceId,
+            counter: session.counter,
+            ciphertext: toBase64Url(ciphertext)
+          }), LIMITS);
+          await waitForRelayCapacity(peer.ws, utf8ByteLength(frame));
+          if (session.closed || peer.retired || peer.ws.readyState !== import_websocket.default.OPEN) {
+            throw new Error("The tunnel closed.");
+          }
+          peer.ws.send(frame);
+        }
+        session.counter += 1;
+      },
+      close: (code) => {
+        this.closeSession(session, code);
+      }
+    };
+    const admitted = this.hub.acceptCarrierSession(carrier);
+    if (!admitted.accepted) {
+      this.sendControl(peer.ws, "connect.rejected", { connectionId, code: admitted.code, message: admitted.code });
       return;
     }
     if (peer.connectTimer !== void 0) {
       clearTimeout(peer.connectTimer);
       peer.connectTimer = void 0;
     }
-    this.tunnels.makePendingRoom(clientDeviceId);
-    const { identity } = this.options;
-    const idBytes = peer.binaryRelay ? uuidToBytes(connectionId) : void 0;
-    const idHex = idBytes === void 0 ? void 0 : uuidBytesToHex(idBytes);
-    const tunnel = {
-      connectionId,
-      connectionIdBytes: idBytes,
-      connectionIdHex: idHex,
-      binaryRelay: idBytes !== void 0,
-      binaryRpc: false,
-      ws: peer.ws,
-      deviceId: clientDeviceId,
-      identityKey: clientIdentityKey,
-      noise: new NoiseIkSession({
-        role: "responder",
-        localPrivateKey: identity.privateKey,
-        localPublicKey: identity.publicKey,
-        remotePublicKey: clientIdentityKey,
-        prologue: createNoisePrologue(connectionId, identity.deviceId, clientDeviceId)
-      }),
-      stage: "accepted",
-      incoming: new SecureMessageCodec(),
-      outgoing: new SecureMessageCodec(),
-      counter: 0,
-      lastCounter: -1,
-      sendTail: Promise.resolve(),
-      calls: /* @__PURE__ */ new Map()
-    };
-    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS3;
-    if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
-      tunnel.handshakeTimer = setTimeout(() => {
-        tunnel.handshakeTimer = void 0;
-        if (tunnel.stage !== "ready") this.dropTunnel(tunnel, "HANDSHAKE_TIMEOUT");
-      }, handshakeTimeoutMs);
-      tunnel.handshakeTimer.unref();
-    }
-    peer.tunnel = tunnel;
-    this.tunnels.pendingTunnels.set(connectionId, tunnel);
-    this.sendControl(peer.ws, "connect.accepted", { connectionId, ...tunnel.binaryRelay ? { binary: true } : {} });
-  }
-  async handleHandshake(tunnel, payload) {
+    session.intake = admitted.intake;
+    peer.session = session;
     try {
-      if (payload.step !== 1 || tunnel.stage !== "accepted" || typeof payload.data !== "string") {
-        throw new DirectError("INVALID_MESSAGE", "Handshake out of order.");
-      }
-      tunnel.stage = "handshake";
-      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(fromBase64Url(payload.data)));
-      if (!this.tunnels.reserveReadySlot(tunnel)) throw new DirectError("HOST_BUSY", "The computer has no free phone slot.");
-      let allowed;
-      try {
-        if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
-        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
-      } catch (error) {
-        this.dropTunnel(tunnel, "HANDSHAKE_FAILED");
-        throw error;
-      }
-      if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
-      if (!allowed) throw new DirectError("NOT_PAIRED", "The phone is not paired.");
-      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
-      const replyHello = {
-        ...this.options.name === void 0 ? {} : { name: this.options.name },
-        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
-      };
-      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
-      if (tunnel.handshakeTimer !== void 0) {
-        clearTimeout(tunnel.handshakeTimer);
-        tunnel.handshakeTimer = void 0;
-      }
-      const replacing = [...this.tunnels.readyTunnels.values()].filter((existing) => existing.deviceId === tunnel.deviceId);
-      this.tunnels.pendingTunnels.delete(tunnel.connectionId);
-      this.tunnels.releaseReadySlot(tunnel);
-      tunnel.stage = "ready";
-      this.tunnels.readyTunnels.set(tunnel.connectionId, tunnel);
-      this.tunnels.notifyReadyCount();
-      this.sendControl(tunnel.ws, "secure.handshake", {
-        connectionId: tunnel.connectionId,
-        targetDeviceId: tunnel.deviceId,
-        step: 2,
-        data: toBase64Url(reply)
-      });
-      for (const existing of replacing) this.dropTunnel(existing, "CONNECTION_REPLACED");
+      this.sendControl(peer.ws, "connect.accepted", { connectionId, ...session.binaryRelay ? { binary: true } : {} });
     } catch (error) {
-      this.dropTunnel(tunnel, error instanceof DirectError ? error.code : "HANDSHAKE_FAILED");
+      this.dropSession(session, void 0);
+      throw error;
     }
   }
-  handleBinaryRelay(tunnel, bytes) {
-    if (tunnel.stage !== "ready" || tunnel.connectionIdHex === void 0) {
+  handleBinaryRelay(session, bytes) {
+    if (session.stage !== "ready" || session.connectionIdHex === void 0) {
       throw new DirectError("INVALID_MESSAGE", "Binary relay frame received before tunnel was ready.");
     }
     const decoded = decodeBinaryRelayFrame(bytes, LIMITS);
-    if (decoded.connectionIdHex !== tunnel.connectionIdHex || decoded.counter <= tunnel.lastCounter) {
+    if (decoded.connectionIdHex !== session.connectionIdHex || decoded.counter <= session.lastCounter) {
       throw new DirectError("INVALID_MESSAGE", "Binary relay frame out of order.");
     }
-    tunnel.lastCounter = decoded.counter;
-    const plain = tunnel.incoming.decode(tunnel.noise.decrypt(decoded.ciphertext));
-    if (plain === void 0) return;
-    const { message, binary } = decodeMessageWithBinary(plain);
-    void this.tunnels.serve(tunnel, message, binary);
+    session.lastCounter = decoded.counter;
+    session.intake?.onCiphertext(decoded.ciphertext);
   }
-  handleRelay(tunnel, payload) {
-    if (tunnel.stage !== "ready" || !Number.isSafeInteger(payload.counter) || payload.counter <= tunnel.lastCounter || typeof payload.ciphertext !== "string") {
+  handleRelay(session, payload) {
+    if (session.stage !== "ready" || !Number.isSafeInteger(payload.counter) || payload.counter <= session.lastCounter || typeof payload.ciphertext !== "string") {
       throw new DirectError("INVALID_MESSAGE", "Relay frame out of order.");
     }
-    tunnel.lastCounter = payload.counter;
-    const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)));
-    if (plain === void 0) return;
-    const { message, binary } = decodeMessageWithBinary(plain);
-    void this.tunnels.serve(tunnel, message, binary);
+    session.lastCounter = payload.counter;
+    session.intake?.onCiphertext(fromBase64Url(payload.ciphertext));
   }
-  dropTunnel(tunnel, code) {
-    const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
-    const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel;
-    if (!wasPending && !wasReady) return;
-    if (tunnel.handshakeTimer !== void 0) {
-      clearTimeout(tunnel.handshakeTimer);
-      tunnel.handshakeTimer = void 0;
-    }
-    this.tunnels.releaseReadySlot(tunnel);
-    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.connectionId);
-    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.connectionId);
-    for (const peer of this.peers) {
-      if (peer.tunnel === tunnel) peer.tunnel = void 0;
-    }
-    if (wasReady) this.tunnels.notifyReadyCount();
-    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
-    tunnel.calls.clear();
-    tunnel.noise.destroy();
-    tunnel.incoming.reset();
-    tunnel.outgoing.reset();
-    if (code !== void 0 && tunnel.ws.readyState === import_websocket.default.OPEN) {
+  closeSession(session, code) {
+    if (session.closed) return;
+    session.closed = true;
+    const peer = session.peer;
+    if (peer.session === session) peer.session = void 0;
+    if (code !== void 0 && peer.ws.readyState === import_websocket.default.OPEN) {
       try {
-        this.sendControl(tunnel.ws, "connect.rejected", { connectionId: tunnel.connectionId, code, message: code });
+        this.sendControl(peer.ws, "connect.rejected", { connectionId: session.connectionId, code, message: code });
       } catch {
       }
     }
-    if (code !== void 0) {
-      const owningPeer = [...this.peers].find((peer) => peer.ws === tunnel.ws);
-      if (owningPeer !== void 0) this.gracefulClosePeer(owningPeer, 4001, code);
+    if (this.peers.has(peer)) {
+      this.gracefulClosePeer(peer, code !== void 0 ? 4001 : 1e3, code ?? "CHANNEL_STOPPED");
     }
+  }
+  dropSession(session, code) {
+    const intake = session.intake;
+    this.closeSession(session, code);
+    intake?.onClosed(code);
   }
   gracefulClosePeer(peer, closeCode, reason) {
     this.cleanupPeer(peer);
@@ -19195,10 +20837,10 @@ Connection: close\r
       clearTimeout(peer.connectTimer);
       peer.connectTimer = void 0;
     }
-    if (peer.tunnel !== void 0) {
-      const tunnel = peer.tunnel;
-      peer.tunnel = void 0;
-      this.dropTunnel(tunnel, void 0);
+    if (peer.session !== void 0) {
+      const session = peer.session;
+      peer.session = void 0;
+      this.dropSession(session, void 0);
     }
   }
   closePeer(peer) {
@@ -19219,10 +20861,14 @@ function rawToUint8Array(raw) {
   return Buffer.concat(raw);
 }
 export {
+  AggregateDialError,
   BINARY_RELAY_HEADER_BYTES,
   BINARY_RELAY_VERSION,
   BINARY_RPC_FEATURE,
   BaseTransport,
+  CHANNEL_DRIVER_RE,
+  CHANNEL_ID_RE,
+  ClientChannelRegistry,
   DEFAULT_DSH_SERVER,
   DSH_CONTROL_CAPABILITIES,
   DSH_GATEWAY_CACHE_MS,
@@ -19237,8 +20883,14 @@ export {
   DshHostLink,
   DshRemoteTransport,
   HostLink,
+  HostLinkHub,
+  HostTunnelController,
+  LEGACY_CHANNEL_ID,
+  LINK_ERROR_CODES,
   LINK_PATH,
+  MAX_CHANNEL_DESCRIPTOR_BYTES,
   MAX_CONTROL_FRAME_BYTES,
+  MAX_HOST_CHANNELS,
   MAX_PUSH_ENDPOINT_LENGTH,
   MAX_RELAY_BYTES_PER_SECOND,
   MAX_RELAY_FRAMES_PER_SECOND,
@@ -19261,6 +20913,8 @@ export {
   SecureMessageCodec,
   SecureTransport,
   acceptNegotiatedCapabilities,
+  classifyDialError,
+  classifyHostScope,
   clearDshClientRouteCache,
   clearRelayCapacityProbeCache,
   controlFrameTypes,
@@ -19276,6 +20930,7 @@ export {
   decodeMessage,
   decodeMessageWithBinary,
   deviceIdFor,
+  dialWithFallback,
   dshDefaultWsUrl,
   dshDeviceIdFor,
   encodeBinaryRelayFrame,
@@ -19291,41 +20946,61 @@ export {
   formatSocketErrorMessage,
   fromBase64Url,
   generateKeyPair,
+  hasDialableChannel,
+  isAccountAuthError,
   isBinaryReply,
+  isChannelNetworkScope,
   isDshAuthExpiredCode,
   isDshDeviceId,
   isDshExplicitTerminalAuthError,
   isDshLoopbackHost,
   isDshServerUrl,
   isDshTerminalAuthCode,
+  isLocalRelayHost,
+  isLoopbackHost,
+  isLoopbackOrUnspecifiedHost,
   isNormalSocketClose,
   isPublicIpAddress,
   isRelayBackoffCode,
   isRelayCapacityError,
+  isTailscaleCgnatHost,
   isUrgentNoticeKind,
   isValidPushEndpoint,
+  isWsLinkDial,
+  makeTunnelKey,
+  mergeHostChannels,
   messageTypes,
   normalizeDshPlatform,
   normalizeDshServerUrl,
+  normalizeHost,
   openPushEnvelope,
   pairingUri,
   parseDshGatewayRoute,
   parsePairingUri,
   parsePushEnvelope,
+  prefilterChannel,
   probeRelayCapacity,
+  probeRelayEndpoint,
   randomToken,
   relayCapacityCode,
   relayErrorCodeFromText,
   relayErrorMessage,
+  resolveDialBudget,
+  resolveOrderedChannels,
+  sanitizeChannelDescriptor,
+  sanitizeChannelDescriptors,
+  sanitizeChannelDialSpec,
   sanitizeDshFrameLimits,
   sanitizeRelayUrl,
   sanitizeSocketDiagnosticText,
   sealPushEnvelope,
+  synthesizeLegacyChannel,
   toBase64Url,
   utf8ByteLength,
   uuidBytesToHex,
   uuidToBytes,
   validateDshRelayEndpoint,
+  validateWsChannelUrl,
   waitForRelayCapacity,
   withBinary
 };

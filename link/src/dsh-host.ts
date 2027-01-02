@@ -30,7 +30,10 @@ import {
   RELAY_CAPABILITY,
   SecureMessageCodec,
   acceptNegotiatedCapabilities,
+  createControlFrame,
   decodeMessageWithBinary,
+  encodeControlFrame,
+  utf8ByteLength,
   type ControlFrameByteLimits,
   type RelayPayload,
   type SecureHandshakePayload,
@@ -38,6 +41,7 @@ import {
 import {
   HostTunnelController,
   transitionHostStatus,
+  type HostCarrierSession,
   type HostLinkStatus,
   type HostRequest,
   type HostTunnel,
@@ -57,6 +61,7 @@ import {
   sanitizeSocketDiagnosticText,
   type HostLinkDiagnostic,
 } from './socket-diagnostics.ts'
+import { waitForRelayCapacity } from './transport.ts'
 
 export interface DshHostAuthSnapshot {
   deviceId: string
@@ -88,6 +93,8 @@ export interface DshHostLinkOptions {
 }
 
 interface DshHostTunnel extends HostTunnel {
+  counter: number
+  lastCounter: number
   relayAssignment?: DshRelayAssignment
   dataSocket?: WebSocket
   dataReady: boolean
@@ -123,7 +130,7 @@ export class DshHostLink {
   private readonly api: DshApiClient
   private readonly options: DshHostLinkOptions
   private readonly now: () => number
-  private readonly tunnels: HostTunnelController<DshHostTunnel, WebSocket>
+  private readonly tunnels: HostTunnelController<DshHostTunnel>
   private socket?: WebSocket
   private limits: ControlFrameByteLimits = {}
   private supportsRelayAttach = false
@@ -151,19 +158,11 @@ export class DshHostLink {
     this.options = options
     this.now = options.now ?? Date.now
     this.api = new DshApiClient(this.serverUrl, { fetch: options.fetch })
-    this.tunnels = new HostTunnelController<DshHostTunnel, WebSocket>({
+    this.tunnels = new HostTunnelController<DshHostTunnel>({
       maxTunnels: options.maxTunnels,
       maxPendingTunnels: options.maxPendingTunnels,
       maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
       dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
-      getSocket: (tunnel) => (
-        tunnel.relayAssignment !== undefined
-          ? (tunnel.dataReady ? tunnel.dataSocket : undefined)
-          : this.socket
-      ),
-      sendBinary: () => { throw new Error('DSH Remote uses JSON relay framing') },
-      sendText: (socket, frame) => socket.send(frame),
-      getLimits: () => this.limits,
       handle: (method, params, request) => this.options.handle(method, params, request),
       onReadyCount: options.onReadyCount,
     })
@@ -784,9 +783,52 @@ export class DshHostLink {
     this.tunnels.makePendingRoom(clientDeviceId!)
     const { identity } = this.options
     const relayAssignment = this.supportsRelayAttach ? extractDshRelayAssignment(payload, this.serverUrl) : undefined
-    const tunnel: DshHostTunnel = {
+    const getActiveSocket = (): WebSocket | undefined => (
+      tunnel.relayAssignment !== undefined
+        ? (tunnel.dataReady ? tunnel.dataSocket : undefined)
+        : this.socket
+    )
+    const carrier: HostCarrierSession = {
+      channelId: 'dsh-remote',
       connectionId,
-      binaryRelay: false,
+      clientDeviceId: clientDeviceId!,
+      clientIdentityKey: clientIdentityKey!,
+      sendHandshake: async (step, data) => {
+        this.sendControl('secure.handshake', {
+          connectionId,
+          targetDeviceId: clientDeviceId!,
+          step,
+          data: toBase64Url(data),
+        } satisfies SecureHandshakePayload)
+      },
+      sendCiphertext: async (ciphertext) => {
+        const socket = getActiveSocket()
+        if (socket === undefined || socket.readyState !== WebSocket.OPEN) {
+          throw new Error('The Server connection is not open.')
+        }
+        const frame = encodeControlFrame(createControlFrame('relay', {
+          connectionId,
+          targetDeviceId: clientDeviceId!,
+          counter: tunnel.counter,
+          ciphertext: toBase64Url(ciphertext),
+        } satisfies RelayPayload), this.limits)
+        await waitForRelayCapacity(socket, utf8ByteLength(frame))
+        const current = getActiveSocket()
+        if (current !== socket || current.readyState !== WebSocket.OPEN || this.tunnels.tunnelFor(connectionId) !== tunnel) {
+          throw new Error('The tunnel closed.')
+        }
+        tunnel.counter += 1
+        current.send(frame)
+      },
+      close: (code) => {
+        this.dropTunnel(tunnel, code)
+      },
+    }
+    const tunnel: DshHostTunnel = {
+      tunnelKey: connectionId,
+      channelId: 'dsh-remote',
+      connectionId,
+      carrier,
       binaryRpc: false,
       deviceId: clientDeviceId!,
       identityKey: clientIdentityKey!,

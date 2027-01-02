@@ -1,13 +1,10 @@
 import { SecureMessageCodec, type TransportStats } from './frames.ts'
+import type { DeviceIdentity } from './keys.ts'
 import { NoiseIkSession, createNoisePrologue } from './noise.ts'
 import { BINARY_RPC_FEATURE, decodeHandshakeHello, encodeHandshakeHello, type HandshakeHello } from './pairing.ts'
 import type { RemoteTransport, SecureHandshakeTransport } from './transport.ts'
 
-export interface DeviceIdentity {
-  deviceId: string
-  publicKey: string
-  privateKey: string
-}
+export type { DeviceIdentity } from './keys.ts'
 
 export interface PairedHost {
   deviceId: string
@@ -42,15 +39,22 @@ export class SecureTransport implements RemoteTransport {
     if (host.identityKey.length === 0) throw new Error('The paired computer has no identity key.')
   }
 
-  async connect(): Promise<void> {
+  async connect(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw linkAbortedError(signal.reason)
     this.closed = false
     this.incoming.reset()
     this.outgoing.reset()
-    await this.inner.connect()
+    await this.inner.connect(signal)
+    if (signal?.aborted) {
+      await this.inner.close().catch(() => undefined)
+      throw linkAbortedError(signal.reason)
+    }
     const info = this.inner.connectionInfo()
     if (info.localDeviceId !== this.identity.deviceId || info.remoteDeviceId !== this.host.deviceId) {
-      await this.inner.close()
-      throw new Error('The Server connected this phone to a different device.')
+      await this.inner.close().catch(() => undefined)
+      throw Object.assign(new Error('The Server connected this phone to a different device.'), {
+        code: 'PEER_IDENTITY_MISMATCH',
+      })
     }
     const noise = new NoiseIkSession({
       role: 'initiator',
@@ -65,12 +69,18 @@ export class SecureTransport implements RemoteTransport {
         ...this.options.hello,
         features: this.options.hello?.features ?? [BINARY_RPC_FEATURE],
       }
-      const reply = await waitForResponder(this.inner, noise, encodeHandshakeHello(localHello), this.options.handshakeTimeoutMs ?? 10_000)
+      const reply = await waitForResponder(
+        this.inner,
+        noise,
+        encodeHandshakeHello(localHello),
+        this.options.handshakeTimeoutMs ?? 10_000,
+        signal,
+      )
       this.remoteHello = decodeHandshakeHello(reply)
     } catch (error) {
       noise.destroy()
       this.noise = undefined
-      await this.inner.close()
+      await this.inner.close().catch(() => undefined)
       throw error
     }
   }
@@ -148,15 +158,30 @@ export class SecureTransport implements RemoteTransport {
   }
 }
 
+function linkAbortedError(reason: unknown): Error & { code: 'LINK_ABORTED' } {
+  return Object.assign(
+    new Error('Link dial aborted', reason === undefined ? undefined : { cause: reason }),
+    { code: 'LINK_ABORTED' as const },
+  )
+}
+
 async function waitForResponder(
   inner: SecureHandshakeTransport,
   noise: NoiseIkSession,
   hello: Uint8Array,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
+  if (signal?.aborted) throw linkAbortedError(signal.reason)
   return await new Promise<Uint8Array>((resolve, reject) => {
     let settled = false
-    const timer = setTimeout(() => finish(new Error('The secure handshake timed out.')), timeoutMs)
+    const onAbort = (): void => finish(linkAbortedError(signal?.reason))
+    const timer = setTimeout(
+      () => finish(Object.assign(new Error('The secure handshake timed out.'), { code: 'HANDSHAKE_TIMEOUT' })),
+      timeoutMs,
+    )
+    ;(timer as { unref?: () => void }).unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
     const unsubscribe = inner.onHandshake((step, data) => {
       if (settled) return
       try {
@@ -172,6 +197,7 @@ async function waitForResponder(
       if (settled) return
       settled = true
       clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
       unsubscribe()
       unsubscribeClose?.()
       if (error === undefined) resolve(reply)
