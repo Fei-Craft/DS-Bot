@@ -2809,15 +2809,20 @@ export function install(rt) {
     } catch (error) {
       const retired = retiredByClear(sessionId)
       if (retired) {
-        // The committed clear owns the claimed view: settle its waiter the way
+        // The committed clear owns the claimed view: close the card the way
         // closeClearedPendingCards does.
         try {
           rt.closeCard?.(sessionId, pending, 'dismissed', undefined, { record: false })
         } catch (closeError) {
           rt.warn('ds-bot: pending view of %s not closed: %s', sessionId, closeError)
         }
+        // An already-published issue keeps its real outcome for the work; a
+        // dismissal would invite a duplicate publish.
+        const published = consumed && issueStarted && issueReportResult !== undefined
         try {
-          rt.resolveUserQuestionWait?.({ sessionId, kind: 'view', cardId: viewId, callId: pending.callId, status: 'cancelled', resolution: { dismissed: true } })
+          rt.resolveUserQuestionWait?.(published
+            ? { sessionId, kind: 'view', cardId: viewId, callId: pending.callId, status: 'resolved', resolution: { action, values, issueReportResult } }
+            : { sessionId, kind: 'view', cardId: viewId, callId: pending.callId, status: 'cancelled', resolution: { dismissed: true } })
         } catch (waitError) {
           rt.warn('ds-bot: pending view of %s not resolved: %s', sessionId, waitError)
         }

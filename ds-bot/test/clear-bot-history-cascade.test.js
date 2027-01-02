@@ -811,6 +811,43 @@ test('an aborted resolved-view delete reports cleanupPending', async (t) => {
   assert.equal(reply.value.cleanupPending, true, 'the aborted resolved-view cleanup is reported')
 })
 
+test('a published issue view keeps its result when a clear commits mid-publish', async (t) => {
+  const team = baseTeam()
+  team.views['dm-2'] = { id: 'v-9', callId: 'call-v9', view: { type: 'confirm', id: 'publish_ds_bot_issue' }, issueDraft: { title: 'Issue' } }
+  const h = openClearingHost(t, { team })
+  const { rt } = h
+  await rt.load()
+  const settled = []
+  rt.resolveUserQuestionWait = entry => settled.push(entry)
+  const publishResult = { url: 'https://example.com/issues/9' }
+  let releasePublish
+  const publishGate = new Promise(resolve => { releasePublish = resolve })
+  let publishEntered
+  const publishStarted = new Promise(resolve => { publishEntered = resolve })
+  rt.settleIssueReport = async () => {
+    publishEntered()
+    await publishGate
+    return publishResult
+  }
+  const answering = rt.answerView('dm-2', 'v-9', 'publish_ds_bot_issue', { confirmed: true }).then(() => undefined, error => error)
+  await publishStarted
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  releasePublish()
+  const answerError = await answering
+  assert.equal(answerError?.code, 'bot/busy')
+  // The publish already ran: the work learns the real outcome, not a dismissal
+  // that would invite a duplicate publish.
+  assert.deepEqual(settled.filter(entry => entry.cardId === 'v-9'), [{
+    sessionId: 'dm-2',
+    kind: 'view',
+    cardId: 'v-9',
+    callId: 'call-v9',
+    status: 'resolved',
+    resolution: { action: 'publish_ds_bot_issue', values: { confirmed: true }, issueReportResult: publishResult },
+  }])
+})
+
 test('a failed resolved-view delete reports cleanupPending', async (t) => {
   const h = openClearingHost(t, { beforeApply: seedArtifacts })
   const { rt, home } = h
