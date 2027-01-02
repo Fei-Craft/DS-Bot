@@ -646,6 +646,12 @@ test('paginated orphan tool/result is counted and active writing without turn/st
     records: orphanEvents.map(event => ({ event })),
     assistantStream: { revision: 0, activeAttempt: { attemptId: 'a3', turn: 3, step: 3, startedAfterSeq: 51, nextIndex: 0, stream: [] } },
   }).log
+  // Before step 3 emits its first chunk (step gap with writing.length === 0), log.writing.turn still proves turn 3 is live.
+  const gapParts = buildSessionRowParts(log, { roster, sessionId: SESSION, classic: false })
+  const gapSummaries = [...gapParts.committed, ...gapParts.live].filter(row => row.kind === 'assistant' && row.toolSummary)
+  assert.equal(gapSummaries.length, 1)
+  assert.equal(gapSummaries[0].toolSummary.live, true, 'step gap before first chunk keeps paginated summary live via log.writing.turn')
+
   log = applyFrame(log, {
     type: 'assistant-stream',
     frame: { revision: 1, type: 'chunk', attemptId: 'a3', index: 0, time: 2002, chunk: { type: 'text-delta', index: 0, text: 'still working' } },
@@ -654,6 +660,15 @@ test('paginated orphan tool/result is counted and active writing without turn/st
   const liveSummaries = [...liveParts.committed, ...liveParts.live].filter(row => row.kind === 'assistant' && row.toolSummary)
   assert.equal(liveSummaries.length, 1)
   assert.equal(liveSummaries[0].toolSummary.live, true, 'active writing keeps summary live even without turn/start in window')
+
+  // Once turn/end lands for turn 3, the summary settles even if the stream end frame lags behind.
+  const endedParts = buildSessionRowParts(
+    { ...log, events: [...log.events, { type: 'turn/end', seq: 52, time: 2003, data: { turn: 3 } }], writing: { ...log.writing, tail: null, count: 0 } },
+    { roster, sessionId: SESSION, classic: false },
+  )
+  const endedSummaries = [...endedParts.committed, ...endedParts.live].filter(row => row.kind === 'assistant' && row.toolSummary)
+  assert.equal(endedSummaries.length, 1)
+  assert.equal(endedSummaries[0].toolSummary.live, false, 'turn/end settles summary even before stream closes')
 })
 
 test('desktop DM keeps unified tool summary on tool-only turns during execution, after error/abort, and before card tools', () => {

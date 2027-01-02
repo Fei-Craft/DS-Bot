@@ -530,6 +530,7 @@ function bareHandoffStateOf(events) {
   const humanTurns = new Set()
   const hiddenBotTurns = new Set()
   const userOverrideTurns = new Set()
+  const endedTurns = new Set()
   const firstHumanIdx = new Map()
   let currentTurn
   let pBare = 0
@@ -559,6 +560,7 @@ function bareHandoffStateOf(events) {
       pendingHiddenBot = false
       pendingHumanIdx = undefined
     } else if (event?.type === 'turn/end') {
+      if (Number.isInteger(event.data?.turn)) endedTurns.add(event.data.turn)
       currentTurn = undefined
       pBare = pBot = 0
       pendingSeenBot = false
@@ -590,7 +592,7 @@ function bareHandoffStateOf(events) {
       }
     }
   }
-  return { bare, botTurns, userTurns: userOverrideTurns, hiddenBotTurns, firstHumanIdx, openTurn: currentTurn }
+  return { bare, botTurns, userTurns: userOverrideTurns, hiddenBotTurns, firstHumanIdx, openTurn: currentTurn, endedTurns }
 }
 
 // Row visibility of one committed event: a mixed Bot+human turn keeps rows strictly
@@ -612,7 +614,7 @@ function rowVisibleAt(turnState, roster, sessionId, turn, eventIndex) {
 }
 
 const bareHandoffCache = new WeakMap()
-const EMPTY_BARE_STATE = { bare: new Set(), botTurns: new Set(), userTurns: new Set(), hiddenBotTurns: new Set(), firstHumanIdx: new Map(), openTurn: undefined }
+const EMPTY_BARE_STATE = { bare: new Set(), botTurns: new Set(), userTurns: new Set(), hiddenBotTurns: new Set(), firstHumanIdx: new Map(), openTurn: undefined, endedTurns: new Set() }
 
 function cachedBareHandoffState(events) {
   if (!Array.isArray(events) || events.length === 0) return EMPTY_BARE_STATE
@@ -1509,7 +1511,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     }
   }
 
-  return { rows, callsById, toolHandles, releasedIds, turnReasoningTotals, turnAssistantSteps, bareHandoffTurns, userInputTurns: bareHandoffState.userTurns, botTurns, openTurn: bareHandoffState.openTurn, seenUserDomKeys }
+  return { rows, callsById, toolHandles, releasedIds, turnReasoningTotals, turnAssistantSteps, bareHandoffTurns, userInputTurns: bareHandoffState.userTurns, botTurns, openTurn: bareHandoffState.openTurn, endedTurns: bareHandoffState.endedTurns, seenUserDomKeys }
 }
 
 // Live in-progress reply rows from DSH's BlockAssembler, rebuilt per stream chunk. They
@@ -1523,8 +1525,9 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
   const writingStep = log.writing?.step
   const effectiveWritingTurn = Number.isInteger(writingTurn) ? writingTurn : committed.openTurn
   const userVisibleWritingTurn = Number.isInteger(effectiveWritingTurn) && committed.userInputTurns?.has(effectiveWritingTurn)
+  const liveWritingTurn = !classic && Number.isInteger(writingTurn) && !committed.endedTurns?.has(writingTurn) && committed.turnAssistantSteps?.has(writingTurn)
   if (
-    writing.length === 0
+    (writing.length === 0 && !liveWritingTurn)
     || (!userVisibleWritingTurn && (
       hiddenTurn(roster, sessionId, writingTurn)
       || (Number.isInteger(effectiveWritingTurn) && committed.bareHandoffTurns?.has(effectiveWritingTurn))
@@ -1598,7 +1601,7 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
       activities: [...(priorEntries ?? []).flatMap(e => e.row.stepActivity ?? []), ...liveActivity],
       // Active writing on this turn proves it is running even when pagination
       // omitted the turn/start event that sets committed.openTurn.
-      running: effectiveWritingTurn === committed.openTurn || writing.length > 0 || liveTools.length > 0 || records.some(r => !r.settled),
+      running: effectiveWritingTurn === committed.openTurn || liveWritingTurn || writing.length > 0 || liveTools.length > 0 || records.some(r => !r.settled),
     })
     if (summary.total > 0) {
       const carrier = Array.isArray(priorEntries) ? (summaryCarrierEntry(priorEntries) ?? priorEntries[0]) : undefined

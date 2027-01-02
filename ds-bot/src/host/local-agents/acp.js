@@ -3931,15 +3931,18 @@ export const describeCall = (call, ownOpts) => {
   if (verb !== undefined && target !== '') return `${verb} ${target}`
   return [title ?? verb ?? 'Use a tool', target].filter(Boolean).join(': ')
 }
+const hasLineBreak = value => /[\r\n]/.test(value)
+const repeatedInAction = (action, value) => !hasLineBreak(value) && (action.includes(value) || action.includes(oneLine(value)))
 // What the card adds under its one-line action: the call's other inputs, one
-// per line; what the action line already says is not repeated.
+// per line; single-line values already shown in `action` are not repeated, while
+// multiline inputs stay verbatim so approval cards preserve line boundaries.
 const detailText = (call, action = '') => {
   const lines = Object.entries(inputOf(call))
     .filter(([, value]) => value !== undefined && value !== null && value !== '')
     .map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])
-    .filter(([, value]) => !action.includes(value) && !action.includes(oneLine(value)))
+    .filter(([, value]) => !repeatedInAction(action, value))
     .map(([key, value]) => `${key}: ${value}`)
-  const paths = (call.locations ?? []).map(location => location?.path).filter(path => path && !action.includes(path) && !action.includes(oneLine(path)))
+  const paths = (call.locations ?? []).map(location => location?.path).filter(path => path && !repeatedInAction(action, path))
   if (paths.length > 0) lines.push(paths.join(', '))
   return lines.join('\n').slice(0, 4_000)
 }

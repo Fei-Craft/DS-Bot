@@ -1119,3 +1119,48 @@ test('ACP collapses multiline commands and titles to single-line activity and fa
   assert.equal(activityTexts[1], '▸ Run `cd app npm test` — failed')
   assert.equal(activityTexts[2], '▸ Run git commit -m "a b" — failed')
 })
+
+test('ACP permission cards preserve verbatim multiline commands and fields in detail while deduplicating single-line actions', async t => {
+  const { engine, worker } = sharedWorker()
+  t.after(() => engine.close())
+  const session = worker.createSession('perm-multiline-test')
+  session.acpSessionId = 'acp-perm-multiline'
+  engine.sessions.set('perm-multiline-test', session)
+  const events = []
+  session.push = event => events.push(event)
+
+  const multiCmd = 'echo ok\n# comment\nrm -rf ~/data'
+  const p1 = engine.onRequest('session/request_permission', {
+    sessionId: 'acp-perm-multiline',
+    toolCall: { toolCallId: 'p1', kind: 'execute', rawInput: { command: multiCmd } },
+    options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }],
+  })
+  const perm1 = events.at(-1)
+  assert.equal(perm1.type, 'permission')
+  assert.equal(perm1.action, 'Run `echo ok # comment rm -rf ~/data`')
+  assert.equal(perm1.detail, `command: ${multiCmd}`, 'multiline command must remain verbatim in approval detail')
+  perm1.reply(null)
+  await p1
+
+  const p2 = engine.onRequest('session/request_permission', {
+    sessionId: 'acp-perm-multiline',
+    toolCall: { toolCallId: 'p2', kind: 'other', title: 'Run a b', rawInput: { payload: 'a\nb' } },
+    options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }],
+  })
+  const perm2 = events.at(-1)
+  assert.equal(perm2.action, 'Run a b')
+  assert.equal(perm2.detail, 'payload: a\nb', 'multiline field whose flattened text matches action must remain in detail')
+  perm2.reply(null)
+  await p2
+
+  const p3 = engine.onRequest('session/request_permission', {
+    sessionId: 'acp-perm-multiline',
+    toolCall: { toolCallId: 'p3', kind: 'execute', rawInput: { command: 'npm test' } },
+    options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }],
+  })
+  const perm3 = events.at(-1)
+  assert.equal(perm3.action, 'Run `npm test`')
+  assert.equal(perm3.detail, '', 'single-line command already shown in action stays deduplicated')
+  perm3.reply(null)
+  await p3
+})
