@@ -20,6 +20,10 @@ export function workerState(worker, approval) {
   return { label, tone }
 }
 
+const MOTION = { live: 'working', ask: 'alert', fail: 'failed' }
+/** The motion a Worker's face makes for its tone. */
+export const faceState = tone => MOTION[tone] ?? 'idle'
+
 /** What the run returned. A run that broke off carries a failure code instead. */
 export function workerSummary({ status, report }) {
   const label = status === 'failed' && Object.hasOwn(FAILURE_SHORT_LABELS, report?.summary) ? FAILURE_SHORT_LABELS[report.summary] : undefined
