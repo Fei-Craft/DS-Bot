@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Component, createElement as h, Fragment, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChatRows, Shimmer } from '../../../ds-bot/src/client/cells.js'
 import { isHiddenTurn } from '../../../ds-bot/src/client/text.js'
@@ -12,12 +12,19 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK } from './empty-hooks.js'
+import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, baseTurnTailKey, rowSessionOf, useSessionFollow } from './session-chat.js'
 import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers, sendIdOf } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { useTailEase } from './use-tail-ease.js'
 import { UserMessageText } from './user-text.js'
+
+const ATTR_VROW = 'data-bt-vrow'
+const ATTR_MSG_ID = 'data-bt-message-id'
+const ATTR_ROW_KEY = 'data-bt-row-key'
+const ATTR_MSG_SESSION = 'data-bt-message-session'
+const rectOf = el => el.getBoundingClientRect()
 
 // The chat follows its end while the user is this close to it.
 const FOLLOW_PX = 80
@@ -105,23 +112,23 @@ export function captureScrollAnchor(node) {
   if (!node || typeof node.getBoundingClientRect !== 'function') return null
   const flow = node.querySelector?.('[data-bt-flow]')
   if (!flow || typeof flow.querySelectorAll !== 'function') return null
-  const scrollerRect = node.getBoundingClientRect()
+  const scrollerRect = rectOf(node)
   const top = scrollerRect.top
   const bottom = scrollerRect.bottom
   let firstVisible = null
   let firstBelow = null
   let last = null
   for (const el of flow.querySelectorAll('[data-bt-vrow], [data-bt-message-id], [data-bt-row-key]')) {
-    const isVrow = el.getAttribute('data-bt-vrow') !== null
+    const isVrow = el.getAttribute(ATTR_VROW) !== null
     // An inline virtualized `part-start` row wraps the entire `EarlierParts` feed;
     // step inside it so we anchor on the visible earlier message instead of the wrapper.
     if (isVrow && el.querySelector?.('.bt-earlier')) continue
     if (!isVrow) {
-      const parentVrow = el.closest?.('[data-bt-vrow]')
+      const parentVrow = el.closest?.(`[${ATTR_VROW}]`)
       if (parentVrow && !parentVrow.querySelector?.('.bt-earlier')) continue
-      if (el.parentElement?.closest?.('[data-bt-row-key]')) continue
+      if (el.parentElement?.closest?.(`[${ATTR_ROW_KEY}]`)) continue
     }
-    const rect = el.getBoundingClientRect()
+    const rect = rectOf(el)
     if (!(rect.height > 0)) continue
     const entry = { el, rect }
     last = entry
@@ -133,26 +140,26 @@ export function captureScrollAnchor(node) {
   }
   const picked = firstVisible ?? firstBelow ?? last
   if (!picked) return null
-  const virtual = picked.el.hasAttribute('data-bt-vrow')
-  const hasMessageId = !virtual && picked.el.hasAttribute('data-bt-message-id')
-  const hasRowKey = !virtual && !hasMessageId && picked.el.hasAttribute('data-bt-row-key')
+  const virtual = picked.el.hasAttribute(ATTR_VROW)
+  const hasMessageId = !virtual && picked.el.hasAttribute(ATTR_MSG_ID)
+  const hasRowKey = !virtual && !hasMessageId && picked.el.hasAttribute(ATTR_ROW_KEY)
   const key = virtual
-    ? picked.el.getAttribute('data-bt-vrow')
-    : (hasMessageId ? picked.el.getAttribute('data-bt-message-id') : picked.el.getAttribute('data-bt-row-key'))
+    ? picked.el.getAttribute(ATTR_VROW)
+    : (hasMessageId ? picked.el.getAttribute(ATTR_MSG_ID) : picked.el.getAttribute(ATTR_ROW_KEY))
   if (!key) return null
   if (virtual || hasRowKey) {
-    const msgEl = picked.el.hasAttribute('data-bt-message-id')
+    const msgEl = picked.el.hasAttribute(ATTR_MSG_ID)
       ? picked.el
-      : picked.el.querySelector?.('[data-bt-message-id]')
-    const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
-    const msgSession = msgEl?.getAttribute?.('data-bt-message-session') || undefined
+      : picked.el.querySelector?.(`[${ATTR_MSG_ID}]`)
+    const msgKey = msgEl?.getAttribute?.(ATTR_MSG_ID) || undefined
+    const msgSession = msgEl?.getAttribute?.(ATTR_MSG_SESSION) || undefined
     const rowSession = rowSessionWithDescendant(picked.el) || msgSession
     const out = { kind: 'vrow', key, offset: picked.rect.top - top }
     if (rowSession) out.rowSession = rowSession
     if (msgKey) out.msgKey = msgKey
     if (msgSession) out.msgSession = msgSession
     if (virtual && msgEl && msgEl !== picked.el && typeof msgEl.getBoundingClientRect === 'function') {
-      const msgRect = msgEl.getBoundingClientRect()
+      const msgRect = rectOf(msgEl)
       if (msgRect.height > 0) {
         const msgOffset = msgRect.top - top
         if (Math.abs(msgOffset - out.offset) > 0.5) out.msgOffset = msgOffset
@@ -160,7 +167,7 @@ export function captureScrollAnchor(node) {
     }
     return out
   }
-  const session = picked.el.getAttribute?.('data-bt-message-session') || undefined
+  const session = picked.el.getAttribute?.(ATTR_MSG_SESSION) || undefined
   return session
     ? { kind: 'msg', key, session, offset: picked.rect.top - top }
     : { kind: 'msg', key, offset: picked.rect.top - top }
@@ -172,33 +179,33 @@ export function findAnchorElement(root, anchor) {
     if (anchor.rowSession) {
       const curRowSession = rowSessionWithDescendant(el)
       if (curRowSession) return curRowSession === anchor.rowSession
-      const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
-      const curMsgSession = msgEl?.getAttribute?.('data-bt-message-session')
+      const msgEl = el.hasAttribute(ATTR_MSG_ID) ? el : el.querySelector?.(`[${ATTR_MSG_ID}]`)
+      const curMsgSession = msgEl?.getAttribute?.(ATTR_MSG_SESSION)
       return curMsgSession === anchor.rowSession
     }
     if (anchor.msgSession) {
-      const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
-      const curSession = msgEl?.getAttribute?.('data-bt-message-session')
+      const msgEl = el.hasAttribute(ATTR_MSG_ID) ? el : el.querySelector?.(`[${ATTR_MSG_ID}]`)
+      const curSession = msgEl?.getAttribute?.(ATTR_MSG_SESSION)
       if (curSession && curSession !== anchor.msgSession) return false
     }
     return true
   }
-  const attr = anchor.kind === 'vrow' ? 'data-bt-vrow' : 'data-bt-message-id'
+  const attr = anchor.kind === 'vrow' ? ATTR_VROW : ATTR_MSG_ID
   const baseKey = anchor.kind === 'vrow' ? baseTurnTailKey(anchor.key) : anchor.key
   // When a turn-tail anchor specifically targets `:btw` or `:learning`, match the exact
   // `[data-bt-row-key]` child before falling back to the enclosing `[data-bt-vrow="turn-tail:N"]`
   // wrapper so a Learning card below a BTW card keeps its exact scroll offset.
   if (anchor.kind === 'vrow' && baseKey !== anchor.key) {
-    const exactRows = root.querySelectorAll('[data-bt-row-key]')
+    const exactRows = root.querySelectorAll(`[${ATTR_ROW_KEY}]`)
     for (let i = 0; i < exactRows.length; i += 1) {
       const el = exactRows[i]
-      if (el.getAttribute('data-bt-row-key') !== anchor.key) continue
+      if (el.getAttribute(ATTR_ROW_KEY) !== anchor.key) continue
       if (!matchesRowSession(el)) continue
-      const parentVrow = el.closest?.('[data-bt-vrow]')
+      const parentVrow = el.closest?.(`[${ATTR_VROW}]`)
       if (parentVrow && !parentVrow.querySelector?.('.bt-earlier')
         && typeof parentVrow.getBoundingClientRect === 'function'
-        && !(parentVrow.getBoundingClientRect().height > 0)) continue
-      if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
+        && !(rectOf(parentVrow).height > 0)) continue
+      if (typeof el.getBoundingClientRect !== 'function' || rectOf(el).height > 0) return el
     }
   }
   const elements = root.querySelectorAll(`[${attr}]`)
@@ -206,9 +213,9 @@ export function findAnchorElement(root, anchor) {
     const el = elements[i]
     const elKey = el.getAttribute(attr)
     if (elKey !== anchor.key && !(anchor.kind === 'vrow' && elKey === baseKey)) continue
-    if (anchor.kind === 'msg' && anchor.session && el.getAttribute('data-bt-message-session') !== anchor.session) continue
+    if (anchor.kind === 'msg' && anchor.session && el.getAttribute(ATTR_MSG_SESSION) !== anchor.session) continue
     if (anchor.kind === 'vrow' && !matchesRowSession(el)) continue
-    if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
+    if (typeof el.getBoundingClientRect !== 'function' || rectOf(el).height > 0) return el
   }
   // Fallback for `kind: 'vrow'` anchors not found in `[data-bt-vrow]`:
   // - When non-virtualized (`elements.length === 0`, e.g. evicted >250-event DM reloading
@@ -217,26 +224,26 @@ export function findAnchorElement(root, anchor) {
   //   `EarlierParts` rows rendered outside regular committed `[data-bt-vrow]` wrappers
   //   (skipping non-earlier `[data-bt-vrow]` subtrees so zero-height committed rows are never bypassed).
   if (anchor.kind === 'vrow') {
-    const rowElements = root.querySelectorAll('[data-bt-row-key]')
+    const rowElements = root.querySelectorAll(`[${ATTR_ROW_KEY}]`)
     for (let i = 0; i < rowElements.length; i += 1) {
       const el = rowElements[i]
-      const elKey = el.getAttribute('data-bt-row-key')
+      const elKey = el.getAttribute(ATTR_ROW_KEY)
       if (elKey !== anchor.key && baseTurnTailKey(elKey) !== anchor.key) continue
       if (elements.length > 0) {
-        const parentVrow = el.closest?.('[data-bt-vrow]')
+        const parentVrow = el.closest?.(`[${ATTR_VROW}]`)
         if (parentVrow && !parentVrow.querySelector?.('.bt-earlier')) continue
       }
       if (!matchesRowSession(el)) continue
-      if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
+      if (typeof el.getBoundingClientRect !== 'function' || rectOf(el).height > 0) return el
     }
     if (elements.length === 0 && anchor.msgKey) {
       const expectedMsgSession = anchor.msgSession || anchor.rowSession
-      const msgElements = root.querySelectorAll('[data-bt-message-id]')
+      const msgElements = root.querySelectorAll(`[${ATTR_MSG_ID}]`)
       for (let i = 0; i < msgElements.length; i += 1) {
         const el = msgElements[i]
-        if (el.getAttribute('data-bt-message-id') !== anchor.msgKey) continue
-        if (expectedMsgSession && el.getAttribute('data-bt-message-session') !== expectedMsgSession) continue
-        if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
+        if (el.getAttribute(ATTR_MSG_ID) !== anchor.msgKey) continue
+        if (expectedMsgSession && el.getAttribute(ATTR_MSG_SESSION) !== expectedMsgSession) continue
+        if (typeof el.getBoundingClientRect !== 'function' || rectOf(el).height > 0) return el
       }
     }
   }
@@ -247,9 +254,9 @@ function anchorOffsetForElement(el, anchor) {
   if (
     anchor?.kind === 'vrow'
     && el
-    && !el.hasAttribute?.('data-bt-vrow')
+    && !el.hasAttribute?.(ATTR_VROW)
     && anchor.msgKey
-    && el.getAttribute?.('data-bt-message-id') === anchor.msgKey
+    && el.getAttribute?.(ATTR_MSG_ID) === anchor.msgKey
     && Number.isFinite(anchor.msgOffset)
   ) {
     return anchor.msgOffset
@@ -261,8 +268,8 @@ function isAnchorVisibleInViewport(node, anchor, checkSavedOffset = false) {
   if (!node || !anchor || typeof node.getBoundingClientRect !== 'function') return false
   const el = findAnchorElement(node, anchor)
   if (!el || typeof el.getBoundingClientRect !== 'function') return false
-  const sr = node.getBoundingClientRect()
-  const rect = el.getBoundingClientRect()
+  const sr = rectOf(node)
+  const rect = rectOf(el)
   const bottom = Number.isFinite(sr.bottom) ? sr.bottom : sr.top + (node.clientHeight || 0)
   if (!(rect.height > 0 && rect.bottom > sr.top && rect.top < bottom)) return false
   if (checkSavedOffset) {
@@ -285,8 +292,8 @@ function watchMessageCenter(node, row, onStop) {
   const column = row.closest('.dsb-column')
   if (!column) return undefined
   const observer = new ResizeObserver(() => {
-    const rect = row.getBoundingClientRect()
-    const center = node.getBoundingClientRect().top + node.clientHeight / 2
+    const rect = rectOf(row)
+    const center = rectOf(node).top + node.clientHeight / 2
     if (Math.abs(rect.top + rect.height / 2 - center) > 1) {
       row.scrollIntoView({ block: 'center', behavior: 'instant' })
     }
@@ -940,6 +947,48 @@ const TRANSCRIPT_ROSTER_FIELDS = [
   'btwCards', 'browser', 'computer', 'readOnly', 'ready',
 ]
 
+const loadFileRefMenu = createChunkLoader(() => import('./file-ref-menu.js'), 'file-ref-menu')
+const LazyFileRefMenu = createRetryableLazy(loadFileRefMenu, m => m.FileRefMenu)
+
+export class FileRefMenuBoundary extends Component {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  componentDidCatch() {
+    this.props.onError?.()
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+
+export function canRevealFileRefLocally() {
+  if (typeof window === 'undefined') return false
+  if (window.dsBotApp || globalThis.dsBotApp) return true
+  const loc = window.location ?? globalThis.location
+  try {
+    return LOOPBACK_HOSTS.has(loc.hostname || new URL(loc.href).hostname)
+  } catch { return false }
+}
+
+export function isRevealableFileRefPath(p) {
+  return typeof p === 'string' && p.trim() !== '' && p !== '.' && p !== '..' && !/(?:[\\/]|^[A-Za-z]:)$/.test(p)
+}
+
+function findInFlow(start, flow, match) {
+  for (let cur = start; cur && cur !== flow; cur = cur.parentElement) {
+    const hit = match(cur)
+    if (hit) return hit
+  }
+  return null
+}
+
 // Scrollable conversation transcript that owns the live streaming subscription
 // (`useSessionFollow` for DM / Classic / Subagent sessions and `useRoomChat` for group chats).
 export const Transcript = memo(function Transcript({
@@ -1042,11 +1091,31 @@ export const Transcript = memo(function Transcript({
   const messageJumpRef = useRef(messageJump)
   messageJumpRef.current = messageJump
   const programmaticScrollRef = useRef(false)
+  const pendingScrollRef = useRef(null)
+
+  const isProgrammaticScroll = (node) => {
+    if (programmaticScrollRef.current) return true
+    if (!node) return false
+    const top = node.scrollTop ?? 0
+    const pending = pendingScrollRef.current
+    if (pending && Math.abs(top - pending.top) <= 1.5) return true
+    const smooth = smoothScrollRef.current
+    return Boolean(smooth && top >= smooth.lastTop - 2 && Date.now() <= smooth.until)
+  }
+
+  const markPendingScroll = (top) => {
+    const mark = { top }
+    pendingScrollRef.current = mark
+    const clear = () => { if (pendingScrollRef.current === mark) pendingScrollRef.current = null }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(clear))
+    else setTimeout(clear, 0)
+  }
 
   // Programmatic positioning must never read back as user scrolling: sync the tracked
-  // offsets first, and ignore any scroll event a synchronous setter fires before the
-  // write's matching ref update.
+  // offsets first, ignore any synchronous scroll event, and hold the written target until
+  // the browser's async scroll frame settles so streaming pinTail does not close FileRefMenu.
   const writeScrollTop = (node, top) => {
+    const prevTop = node.scrollTop ?? 0
     lastScrollTopRef.current = top
     lastScrollEndRef.current = scrollEnd(node)
     programmaticScrollRef.current = true
@@ -1056,7 +1125,9 @@ export const Transcript = memo(function Transcript({
     } finally {
       programmaticScrollRef.current = false
     }
-    lastScrollTopRef.current = node.scrollTop ?? top
+    const nextTop = node.scrollTop ?? top
+    lastScrollTopRef.current = nextTop
+    if (nextTop !== prevTop) markPendingScroll(nextTop)
   }
 
   const pinTail = useCallback((node, end = scrollEnd(node)) => {
@@ -1135,6 +1206,7 @@ export const Transcript = memo(function Transcript({
     } else if ((node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
     wasHiddenRef.current = false
     smoothScrollRef.current = null
+    pendingScrollRef.current = null
     compactRevealRef.current = null
     userBrokeFollowRef.current = true
     lastScrollTopRef.current = node.scrollTop ?? 0
@@ -1336,6 +1408,26 @@ export const Transcript = memo(function Transcript({
 
   const dmDisplaySessionId = dmChat.displaySessionId ?? viewedSessionId
   dmDisplaySessionIdRef.current = dmDisplaySessionId
+  const displayedSessionId = (isRoom ? sessionId : dmDisplaySessionId) || ''
+  const [fileRefMenu, setFileRefMenu] = useState(null)
+  const closeFileRefMenu = useCallback(() => setFileRefMenu(null), [])
+  useEffect(closeFileRefMenu, [closeFileRefMenu, sessionId, activeSessionId, viewedSessionId, dmDisplaySessionId, isRoom])
+  const onFlowContextMenu = (event) => {
+    const { currentTarget: flow, target } = event
+    if (event.defaultPrevented || !canRevealFileRefLocally() || window.getSelection?.()?.isCollapsed === false || !flow.contains(target)) return closeFileRefMenu()
+    const chip = findInFlow(target, flow, el => el.tagName === 'BUTTON' && el.classList.contains('dsb-file-ref') && el)
+    const path = chip && !chip.hasAttribute('data-file-dir') ? chip.getAttribute('data-file-ref') : null
+    if (!isRevealableFileRefPath(path)) return closeFileRefMenu()
+    const attrInFlow = name => findInFlow(chip, flow, el => el.getAttribute?.(name)?.trim() || null)
+    const resolvedSessionId = attrInFlow(ATTR_MSG_SESSION) || attrInFlow('data-bt-row-session') || displayedSessionId
+    if (!resolvedSessionId) return closeFileRefMenu()
+    const resolvedBotId = isRoom
+      ? (findInFlow(chip, flow, el => (el.classList?.contains('bt-group-msg') ? el.getAttribute?.('data-bot-id')?.trim() || null : null)) || undefined)
+      : (!isClassic && typeof bot?.id === 'string' ? bot.id.trim() || undefined : undefined)
+    event.preventDefault()
+    event.stopPropagation()
+    setFileRefMenu({ x: event.clientX, y: event.clientY, path, sessionId: resolvedSessionId, botId: resolvedBotId, trigger: chip })
+  }
   const dmWritingHidden = !isRoom
     && dmChat.log.writing !== null
     && !hasUserInputTurn(dmChat.log, dmChat.log.writing.turn)
@@ -1428,7 +1520,7 @@ export const Transcript = memo(function Transcript({
       if (found.found) {
         let nextTop
         if (found.el) {
-          const currentOffset = found.el.getBoundingClientRect().top - node.getBoundingClientRect().top
+          const currentOffset = rectOf(found.el).top - rectOf(node).top
           nextTop = (node.scrollTop ?? 0) + currentOffset - anchorOffsetForElement(found.el, target.anchor)
         } else if (Number.isFinite(found.top)) {
           nextTop = found.top
@@ -1577,8 +1669,8 @@ export const Transcript = memo(function Transcript({
             const reveal = compactRevealRef.current
             if (reveal && now < reveal.until && end > prevEnd && dist > 1 && node.contains?.(reveal.el)
               && typeof node.getBoundingClientRect === 'function' && typeof reveal.el.getBoundingClientRect === 'function') {
-              const sRect = node.getBoundingClientRect()
-              const cRect = reveal.el.getBoundingClientRect()
+              const sRect = rectOf(node)
+              const cRect = rectOf(reveal.el)
               const cs = typeof getComputedStyle === 'function' ? getComputedStyle(node) : null
               const padTop = Number.parseFloat(cs?.scrollPaddingTop)
               const topSafe = sRect.top + (Number.isFinite(padTop) && padTop > 0 ? padTop : 68)
@@ -1696,6 +1788,10 @@ export const Transcript = memo(function Transcript({
 
   const onScroll = () => {
     const node = scrollerRef.current
+    if (!isProgrammaticScroll(node)) {
+      pendingScrollRef.current = null
+      if (fileRefMenu) closeFileRefMenu()
+    }
     if (!node || messageJump || stopJumpCentering.current) return
     // Ignore transient zero-box scroll events fired while a conversation seat is `display: none`.
     if (node.clientHeight === 0 || node.clientWidth === 0) {
@@ -2258,6 +2354,7 @@ export const Transcript = memo(function Transcript({
     if (!node || !Number.isFinite(delta) || delta === 0) return
     lastScrollTopRef.current = node.scrollTop ?? (lastScrollTopRef.current + delta)
     lastScrollEndRef.current = scrollEnd(node)
+    markPendingScroll(lastScrollTopRef.current)
   }, [scrollerRef])
   const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false, preparing = false) => {
     const wasPreparing = dmVisibleRef.current.preparing
@@ -2538,6 +2635,7 @@ export const Transcript = memo(function Transcript({
           onPointerDownCapture: onFlowPointerDownCapture,
           onClickCapture: onFlowClickCapture,
           onKeyDownCapture: onFlowKeyDownCapture,
+          onContextMenu: onFlowContextMenu,
         },
           !isRoom && dmChat.historyReloaded ? h('div', { key: 'history-reloaded', className: 'bt-time-sep', role: 'separator', 'data-bt-history-reloaded': '' }, t('Conversation history was reloaded')) : null,
           isRoom
@@ -2596,5 +2694,19 @@ export const Transcript = memo(function Transcript({
       'aria-label': t('Back to bottom'),
       title: t('Back to bottom'),
       onClick: scrollToBottom,
-    }, h(ArrowDownIcon)) : null)
+    }, h(ArrowDownIcon)) : null,
+    fileRefMenu
+      ? h(FileRefMenuBoundary, {
+        onError: () => {
+          LazyFileRefMenu.reset()
+          closeFileRefMenu()
+          actions?.notice?.(t('Could not reveal this file'))
+        },
+      }, h(Suspense, { fallback: null }, h(LazyFileRefMenu, {
+        target: fileRefMenu,
+        onNotice: actions?.notice,
+        onClose: closeFileRefMenu,
+        shouldIgnoreScroll: e => e?.target === scrollerRef.current && isProgrammaticScroll(scrollerRef.current),
+      })))
+      : null)
 })
