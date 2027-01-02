@@ -1889,6 +1889,11 @@ var init_zh = __esm({
       "ended {day}": "已于 {day} 结束",
       "Click again to remove": "再点一次删除",
       Remove: "删除",
+      "Saved headers: {count}": "已保存的请求头：{count}",
+      "Saved environment variables: {count}": "已保存的环境变量：{count}",
+      "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "修改地址会清空为旧服务器保存的请求头和登录凭据，你需要重新授权。",
+      "Changing the address clears the saved headers for the old server.": "修改地址会清空为旧服务器保存的请求头。",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "编辑不会改动该连接器的身份与各 Bot 的授权，只更新名称和地址/命令。",
       "Ask or update": "询问或更新",
       "Ask about or update {name}'s memory": "询问或更新 {name} 的记忆",
       Send: "发送",
@@ -4060,6 +4065,9 @@ var init_zh = __esm({
       [/^(.+) changed since this was proposed$/, "$1 在提出建议后已经改过了"],
       [/^A skill named (.+) exists now$/, "已经有叫 $1 的技能了"],
       [/^(.+) is required$/, "请填写 $1"],
+      [/^(.+) must not be empty$/, "$1 不能为空"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "保存的凭据未能恢复。请重新登录。"],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "保存的凭据未能恢复。请重新填写，或删除连接器后重新添加。"],
       [/^(.+) must be text$/, "$1 必须是文本"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "图片太大：最大 $1 MB"],
@@ -4231,6 +4239,11 @@ var init_zh = __esm({
       "Name the connector": "请填写连接器名称",
       "Enter an address or a command": "请输入地址或命令",
       "Only added connectors can be removed": "只能移除自己添加的连接器",
+      "Only added connectors can be edited": "只能编辑自己添加的连接器",
+      "Only added connectors can be read this way": "只能以这种方式读取自己添加的连接器",
+      "This connector was added with an address; the transport kind cannot change in an edit": "此连接器是通过地址添加的；编辑时不能更改传输类型",
+      "This connector was added with a command; it has no address or headers to edit": "此连接器是通过命令添加的；它没有可编辑的地址或请求头",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "密钥库已锁定。请先在「设置 → 密钥」中解锁，再更改此连接器的地址或凭据。",
       "The mail connection closed during verification": "验证期间邮件连接已断开",
       "Google sign-in is not available in this build": "当前版本不支持 Google 登录",
       "Enter an email address": "请输入邮箱地址",
@@ -5446,7 +5459,12 @@ var init_ja = __esm({
       "Approved": "承認済み",
       "Declined": "却下済み",
       "Save changes": "変更を保存",
-      "Edit": "編集",
+      Edit: "編集",
+      "Saved headers: {count}": "保存済みヘッダー: {count}",
+      "Saved environment variables: {count}": "保存済みの環境変数: {count}",
+      "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "アドレスを変更すると、以前のサーバー向けに保存されたヘッダーとサインイン情報が消去されます。再度認証が必要です。",
+      "Changing the address clears the saved headers for the old server.": "アドレスを変更すると、以前のサーバー向けに保存されたヘッダーが消去されます。",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "編集してもコネクターの ID と Bot ごとのアクセス設定は変わりません。変更されるのは名前とアドレス/コマンドのみです。",
       "Click again to delete.": "もう一度クリックすると削除します。",
       "Ready": "準備完了",
       "Needs approval": "承認が必要",
@@ -7472,6 +7490,11 @@ var init_ja = __esm({
       "Name the connector": "コネクタ名を入力してください",
       "Enter an address or a command": "アドレスまたはコマンドを入力してください",
       "Only added connectors can be removed": "削除できるのは手動で追加したコネクタのみです",
+      "Only added connectors can be edited": "編集できるのは手動で追加したコネクタのみです",
+      "Only added connectors can be read this way": "この方法で読み取れるのは手動で追加したコネクタのみです",
+      "This connector was added with an address; the transport kind cannot change in an edit": "このコネクタはアドレスで追加されたため、編集時にトランスポート種別は変更できません",
+      "This connector was added with a command; it has no address or headers to edit": "このコネクタはコマンドで追加されたため、編集可能なアドレスやヘッダーはありません",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "シークレットストアがロックされています。このコネクタのアドレスや認証情報を変更する前に、設定 → シークレットでロックを解除してください。",
       "The mail connection closed during verification": "検証中にメール接続が閉じられました",
       "Google sign-in is not available in this build": "このビルドでは Google サインインを利用できません",
       "Enter an email address": "メールアドレスを入力してください",
@@ -9296,6 +9319,9 @@ var init_ja = __esm({
       [/^(.+) changed since this was proposed$/, "この提案の作成後に $1 が変更されました"],
       [/^A skill named (.+) exists now$/, "$1 という名前のスキルはすでに存在します"],
       [/^(.+) is required$/, "$1 は必須です"],
+      [/^(.+) must not be empty$/, "$1 は空にできません"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "保存された認証情報を復元できませんでした。もう一度ログインしてください。"],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "保存された認証情報を復元できませんでした。もう一度入力するか、コネクタを追加し直してください。"],
       [/^(.+) must be text$/, "$1 はテキストである必要があります"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "画像が大きすぎます：上限は $1 MB です"],
@@ -10608,6 +10634,11 @@ var init_ko = __esm({
       Approved: "승인됨",
       Declined: "거절됨",
       "Save changes": "변경사항 저장",
+      "Saved headers: {count}": "저장된 헤더: {count}",
+      "Saved environment variables: {count}": "저장된 환경 변수: {count}",
+      "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "주소를 변경하면 이전 서버에 대해 저장된 헤더와 로그인 정보가 지워집니다. 다시 인증해야 합니다.",
+      "Changing the address clears the saved headers for the old server.": "주소를 변경하면 이전 서버에 대해 저장된 헤더가 지워집니다.",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "편집해도 커넥터의 ID와 Bot별 접근 권한은 유지되며, 이름과 주소/명령만 변경됩니다.",
       Edit: "편집",
       "Click again to delete.": "삭제하려면 한 번 더 클릭하세요.",
       Ready: "준비됨",
@@ -12675,6 +12706,11 @@ var init_ko = __esm({
       "Name the connector": "커넥터 이름을 입력하세요",
       "Enter an address or a command": "주소 또는 명령을 입력하세요",
       "Only added connectors can be removed": "직접 추가한 커넥터만 제거할 수 있습니다",
+      "Only added connectors can be edited": "직접 추가한 커넥터만 편집할 수 있습니다",
+      "Only added connectors can be read this way": "이 방식으로는 직접 추가한 커넥터만 읽을 수 있습니다",
+      "This connector was added with an address; the transport kind cannot change in an edit": "이 커넥터는 주소로 추가되었으므로 편집 시 전송 유형을 변경할 수 없습니다",
+      "This connector was added with a command; it has no address or headers to edit": "이 커넥터는 명령으로 추가되었으므로 편집할 주소나 헤더가 없습니다",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "비밀 저장소가 잠겨 있습니다. 이 커넥터의 주소나 자격 증명을 변경하기 전에 설정 → 비밀에서 잠금을 해제하세요.",
       "The mail connection closed during verification": "확인 중 메일 연결이 끊어졌습니다",
       "Google sign-in is not available in this build": "이 빌드에서는 Google 로그인을 사용할 수 없습니다",
       "Enter an email address": "이메일 주소를 입력하세요",
@@ -14501,6 +14537,9 @@ var init_ko = __esm({
       [/^(.+) changed since this was proposed$/, "이 제안 이후 $1이(가) 변경되었습니다"],
       [/^A skill named (.+) exists now$/, "이름이 $1인 스킬이 이미 있습니다"],
       [/^(.+) is required$/, "$1 항목을 입력하세요"],
+      [/^(.+) must not be empty$/, "$1 항목은 비울 수 없습니다"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "저장된 자격 증명을 복원하지 못했습니다. 다시 로그인하세요."],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "저장된 자격 증명을 복원하지 못했습니다. 다시 입력하거나 커넥터를 다시 추가하세요."],
       [/^(.+) must be text$/, "$1 항목은 텍스트여야 합니다"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "사진이 너무 큽니다: 최대 $1 MB"],
@@ -15813,6 +15852,11 @@ var init_es = __esm({
       Approved: "Aprobado",
       Declined: "Rechazado",
       "Save changes": "Guardar cambios",
+      "Saved headers: {count}": "Encabezados guardados: {count}",
+      "Saved environment variables: {count}": "Variables de entorno guardadas: {count}",
+      "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "Cambiar la dirección borra los encabezados guardados y el inicio de sesión del servidor anterior. Tendrás que volver a autorizar.",
+      "Changing the address clears the saved headers for the old server.": "Cambiar la dirección borra los encabezados guardados del servidor anterior.",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "La edición conserva este conector y su acceso por Bot; solo cambian el nombre y la dirección/comando.",
       Edit: "Editar",
       "Click again to delete.": "Haz clic de nuevo para eliminar.",
       Ready: "Listo",
@@ -17880,6 +17924,11 @@ var init_es = __esm({
       "Name the connector": "Ponle un nombre al conector",
       "Enter an address or a command": "Introduce una dirección o un comando",
       "Only added connectors can be removed": "Solo se pueden eliminar los conectores añadidos manualmente",
+      "Only added connectors can be edited": "Solo se pueden editar los conectores añadidos manualmente",
+      "Only added connectors can be read this way": "Solo se pueden leer así los conectores añadidos manualmente",
+      "This connector was added with an address; the transport kind cannot change in an edit": "Este conector se añadió con una dirección; el tipo de transporte no se puede cambiar al editarlo",
+      "This connector was added with a command; it has no address or headers to edit": "Este conector se añadió con un comando; no tiene dirección ni cabeceras que editar",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "El almacén de secretos está bloqueado. Desbloquéalo en Ajustes → Secretos antes de cambiar la dirección o las credenciales de este conector.",
       "The mail connection closed during verification": "La conexión de correo se cerró durante la verificación",
       "Google sign-in is not available in this build": "El inicio de sesión con Google no está disponible en esta compilación",
       "Enter an email address": "Introduce una dirección de correo electrónico",
@@ -19706,6 +19755,9 @@ var init_es = __esm({
       [/^(.+) changed since this was proposed$/, "$1 cambió desde que se propuso esto"],
       [/^A skill named (.+) exists now$/, "Ya existe una habilidad llamada $1"],
       [/^(.+) is required$/, "$1 es obligatorio"],
+      [/^(.+) must not be empty$/, "$1 no puede estar vacío"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "No se pudieron restaurar las credenciales guardadas. Vuelve a iniciar sesión."],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "No se pudieron restaurar las credenciales guardadas. Vuelve a introducirlas o vuelve a añadir el conectador."],
       [/^(.+) must be text$/, "$1 debe ser texto"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "La imagen es demasiado grande: el límite es $1 MB"],
@@ -21016,7 +21068,12 @@ var init_fr = __esm({
       "Approved": "Approuvé",
       "Declined": "Refusé",
       "Save changes": "Enregistrer les modifications",
-      "Edit": "Modifier",
+      Edit: "Modifier",
+      "Saved headers: {count}": "En-têtes enregistrés : {count}",
+      "Saved environment variables: {count}": "Variables d’environnement enregistrées : {count}",
+      "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "Changer l’adresse efface les en-têtes enregistrés et la connexion à l’ancien serveur. Vous devrez vous autoriser à nouveau.",
+      "Changing the address clears the saved headers for the old server.": "Changer l’adresse efface les en-têtes enregistrés pour l’ancien serveur.",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "L'édition conserve ce connecteur et ses accès par Bot ; seuls le nom et l'adresse ou la commande changent.",
       "Click again to delete.": "Cliquez à nouveau pour supprimer.",
       "Ready": "Prêt",
       "Needs approval": "Approbation requise",
@@ -23042,6 +23099,11 @@ var init_fr = __esm({
       "Name the connector": "Nommez le connecteur",
       "Enter an address or a command": "Saisissez une adresse ou une commande",
       "Only added connectors can be removed": "Seuls les connecteurs ajoutés peuvent être supprimés",
+      "Only added connectors can be edited": "Seuls les connecteurs ajoutés peuvent être modifiés",
+      "Only added connectors can be read this way": "Seuls les connecteurs ajoutés peuvent être lus de cette façon",
+      "This connector was added with an address; the transport kind cannot change in an edit": "Ce connecteur a été ajouté avec une adresse ; son type de transport ne peut pas changer lors d’une modification",
+      "This connector was added with a command; it has no address or headers to edit": "Ce connecteur a été ajouté avec une commande ; il n’a pas d’adresse ni d’en-têtes à modifier",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "Le coffre des secrets est verrouillé. Déverrouillez-le dans Paramètres → Secrets avant de modifier l’adresse ou les identifiants de ce connecteur.",
       "The mail connection closed during verification": "La connexion de messagerie s’est fermée pendant la vérification",
       "Google sign-in is not available in this build": "La connexion Google n’est pas disponible dans cette version",
       "Enter an email address": "Saisissez une adresse e-mail",
@@ -24866,6 +24928,9 @@ var init_fr = __esm({
       [/^(.+) changed since this was proposed$/, "$1 a changé depuis cette proposition"],
       [/^A skill named (.+) exists now$/, "Une compétence nommée $1 existe déjà"],
       [/^(.+) is required$/, "$1 est requis"],
+      [/^(.+) must not be empty$/, "$1 ne peut pas être vide"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "Les identifiants enregistrés n'ont pas pu être restaurés. Connectez-vous à nouveau."],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "Les identifiants enregistrés n'ont pas pu être restaurés. Saisissez-les à nouveau ou ajoutez le connecteur à nouveau."],
       [/^(.+) must be text$/, "$1 doit être du texte"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "L'image est trop grande : la limite est de $1 Mo"],
@@ -26178,6 +26243,11 @@ var init_de = __esm({
       Approved: "Freigegeben",
       Declined: "Abgelehnt",
       "Save changes": "Änderungen speichern",
+      "Saved headers: {count}": "Gespeicherte Header: {count}",
+      "Saved environment variables: {count}": "Gespeicherte Umgebungsvariablen: {count}",
+      "Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.": "Wenn du die Adresse änderst, werden die gespeicherten Header und die Anmeldung für den alten Server gelöscht. Du musst dich erneut autorisieren.",
+      "Changing the address clears the saved headers for the old server.": "Wenn du die Adresse änderst, werden die gespeicherten Header für den alten Server gelöscht.",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "Die Bearbeitung behält diesen Connector samt Bot-Zugriffen bei; geändert werden nur Name und Adresse/Befehl.",
       Edit: "Bearbeiten",
       "Click again to delete.": "Zum Löschen erneut klicken.",
       Ready: "Bereit",
@@ -28245,6 +28315,11 @@ var init_de = __esm({
       "Name the connector": "Gib dem Connector einen Namen",
       "Enter an address or a command": "Gib eine Adresse oder einen Befehl ein",
       "Only added connectors can be removed": "Nur selbst hinzugefügte Connectors können entfernt werden",
+      "Only added connectors can be edited": "Nur selbst hinzugefügte Connectors können bearbeitet werden",
+      "Only added connectors can be read this way": "Nur selbst hinzugefügte Connectors können so gelesen werden",
+      "This connector was added with an address; the transport kind cannot change in an edit": "Dieser Connector wurde über eine Adresse hinzugefügt; der Transporttyp kann bei einer Bearbeitung nicht geändert werden",
+      "This connector was added with a command; it has no address or headers to edit": "Dieser Connector wurde über einen Befehl hinzugefügt; er hat keine Adresse oder Header zum Bearbeiten",
+      "The secrets store is locked. Unlock it in Settings → Secrets before changing this connector's address or credentials.": "Der Schlüsseltresor ist gesperrt. Entsperre ihn unter Einstellungen → Schlüssel, bevor du Adresse oder Zugangsdaten dieses Connectors änderst.",
       "The mail connection closed during verification": "Die Mail-Verbindung wurde während der Überprüfung geschlossen",
       "Google sign-in is not available in this build": "Die Google-Anmeldung ist in diesem Build nicht verfügbar",
       "Enter an email address": "Gib eine E-Mail-Adresse ein",
@@ -30071,6 +30146,9 @@ var init_de = __esm({
       [/^(.+) changed since this was proposed$/, "$1 wurde seit diesem Vorschlag geändert"],
       [/^A skill named (.+) exists now$/, "Eine Fähigkeit namens $1 existiert bereits"],
       [/^(.+) is required$/, "$1 ist erforderlich"],
+      [/^(.+) must not be empty$/, "$1 darf nicht leer sein"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "Die gespeicherten Zugangsdaten konnten nicht wiederhergestellt werden. Melde dich erneut an."],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "Die gespeicherten Zugangsdaten konnten nicht wiederhergestellt werden. Gib sie erneut ein oder füge den Connector erneut hinzu."],
       [/^(.+) must be text$/, "$1 muss Text sein"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "Das Bild ist zu groß: höchstens $1 MB"],
@@ -45940,108 +46018,9 @@ var washColor = (mode, alpha) => rgba(mode.bg, alpha);
 var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
 var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
 var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
-var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
-var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
 var toHex = (rgb) => `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0")).join("")}`;
 var distance = (a, b2) => Math.max(...channels(a).map((value, index) => Math.abs(value - channels(b2)[index])));
-var anchorOf = (color, mode) => {
-  const [toText, toBg] = [distance(color, mode.text), distance(color, mode.bg)];
-  if (Math.min(toText, toBg) > 24) return void 0;
-  return toText <= toBg ? "text" : "bg";
-};
-var SPAN = 16;
-function followBasics(mode, change) {
-  const next = { ...mode, ...change };
-  const [bg, text, newBg, newText] = [mode.bg, mode.text, next.bg, next.text].map(channels);
-  const spans = bg.map((value, index) => text[index] - value);
-  for (const key of ["sidebar", "bubble", "card"]) {
-    const at3 = channels(mode[key]).map((value, index) => Math.abs(spans[index]) >= SPAN ? (value - bg[index]) / spans[index] : void 0);
-    const known = at3.filter((value) => value !== void 0);
-    if (known.length === 0) continue;
-    const mean = known.reduce((sum, value) => sum + value, 0) / known.length;
-    next[key] = toHex(at3.map((value, index) => newBg[index] + (value ?? mean) * (newText[index] - newBg[index])));
-  }
-  const [user, userText] = [anchorOf(mode.user, mode), anchorOf(mode.userText, mode)];
-  if (user !== userText || user === void 0) {
-    if (user !== void 0) next.user = next[user];
-    if (userText !== void 0) next.userText = next[userText];
-  }
-  if (bubbleFollows(mode)) {
-    const onDark = luminance(next.text) > 0.4;
-    next.user = bubbleTint(next.accent, onDark);
-    next.userText = [next.text, onDark ? "#ffffff" : "#141414"].find((color) => contrast(color, next.user) >= READABLE);
-    return next;
-  }
-  const basics = [next.bg, next.text];
-  const readOn = (other) => basics.reduce((best, color) => contrast(color, other) > contrast(best, other) ? color : best);
-  if (user === void 0 && userText !== void 0 && contrast(next.userText, next.user) < READABLE) next.userText = readOn(next.user);
-  if (userText === void 0 && user !== void 0 && contrast(next.user, next.userText) < READABLE) next.user = readOn(next.userText);
-  return next;
-}
-function moveBasics(colors, change) {
-  const base = colors.base ?? Object.fromEntries(BASE_KEYS.map((key) => [key, colors[key]]));
-  const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change });
-  return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
-}
-function moveAccent(colors, accent) {
-  const follow = (mode) => bubbleFollows({ ...mode, accent: colors.accent }) ? { ...mode, user: bubbleTint(accent, luminance(mode.userText) > 0.4) } : mode;
-  return { ...follow(colors), accent, ...colors.base ? { base: follow(colors.base) } : {} };
-}
-var hslOf = (hex) => {
-  const [r, g, b2] = channels(hex).map((value) => value / 255);
-  const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
-  const l = (hi + lo) / 2;
-  if (hi === lo) return [0, 0, l];
-  const d = hi - lo;
-  const s = d / (1 - Math.abs(2 * l - 1));
-  const h146 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h146 < 0 ? h146 + 360 : h146, s, l];
-};
-var hexOfHsl = (h146, s, l) => {
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h146 / 60 % 2 - 1));
-  const m = l - c / 2;
-  const rgb = h146 < 60 ? [c, x, 0] : h146 < 120 ? [x, c, 0] : h146 < 180 ? [0, c, x] : h146 < 240 ? [0, x, c] : h146 < 300 ? [x, 0, c] : [c, 0, x];
-  return toHex(rgb.map((value) => (value + m) * 255));
-};
-var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
-var TEXT_TARGET = 7;
-var readableOn = (ink, canvas) => {
-  const pure = contrast("#000000", canvas) >= contrast("#ffffff", canvas) ? "#000000" : "#ffffff";
-  if (contrast(ink, canvas) >= TEXT_TARGET) return ink;
-  for (let step = 1; step <= 6; step += 1) {
-    const moved = toward(ink, pure, step / 6);
-    if (contrast(moved, canvas) >= TEXT_TARGET) return moved;
-  }
-  return pure;
-};
-function deriveThemeMode(canvasHex, accentHex, appearance) {
-  if (!isHex(canvasHex) || !isHex(accentHex)) throw new TypeError("A canvas and an accent as #rrggbb colors");
-  const canvas = canvasHex.toLowerCase();
-  const accent = accentHex.toLowerCase();
-  const [hue, saturation, lightness] = hslOf(canvas);
-  const dark = appearance === void 0 ? lightness < 0.5 : appearance === "dark";
-  const step = (delta) => hexOfHsl(hue, saturation, Math.min(1, Math.max(0, lightness + delta)));
-  const text = readableOn(dark ? "#f2f2f2" : "#141414", canvas);
-  const awaySign = contrast(text, "#000000") > contrast(text, "#ffffff") ? -1 : 1;
-  const surface = (delta) => {
-    const preferred = step(delta);
-    if (contrast(text, preferred) >= READABLE) return preferred;
-    return step(awaySign * Math.abs(delta));
-  };
-  return {
-    accent,
-    bg: canvas,
-    text,
-    sidebar: surface(dark ? 0.03 : -0.03),
-    bubble: surface(dark ? 0.075 : -0.075),
-    // Cards float a little lighter than the canvas in both modes.
-    card: surface(0.045),
-    user: accent,
-    userText: accentInk(accent)
-  };
-}
 var CHART_INKS = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
 function chartInks(accent, dark) {
   const taken = (ink) => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40;
@@ -81313,6 +81292,107 @@ function MemoryDialog({ owner, actions, leaving = false }) {
   );
 }
 
+// src/client/appearance-derive.js
+var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
+var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
+var anchorOf = (color, mode) => {
+  const [toText, toBg] = [distance(color, mode.text), distance(color, mode.bg)];
+  if (Math.min(toText, toBg) > 24) return void 0;
+  return toText <= toBg ? "text" : "bg";
+};
+var SPAN = 16;
+function followBasics(mode, change) {
+  const next = { ...mode, ...change };
+  const [bg, text, newBg, newText] = [mode.bg, mode.text, next.bg, next.text].map(channels);
+  const spans = bg.map((value, index) => text[index] - value);
+  for (const key of ["sidebar", "bubble", "card"]) {
+    const at3 = channels(mode[key]).map((value, index) => Math.abs(spans[index]) >= SPAN ? (value - bg[index]) / spans[index] : void 0);
+    const known = at3.filter((value) => value !== void 0);
+    if (known.length === 0) continue;
+    const mean = known.reduce((sum, value) => sum + value, 0) / known.length;
+    next[key] = toHex(at3.map((value, index) => newBg[index] + (value ?? mean) * (newText[index] - newBg[index])));
+  }
+  const [user, userText] = [anchorOf(mode.user, mode), anchorOf(mode.userText, mode)];
+  if (user !== userText || user === void 0) {
+    if (user !== void 0) next.user = next[user];
+    if (userText !== void 0) next.userText = next[userText];
+  }
+  if (bubbleFollows(mode)) {
+    const onDark = luminance(next.text) > 0.4;
+    next.user = bubbleTint(next.accent, onDark);
+    next.userText = [next.text, onDark ? "#ffffff" : "#141414"].find((color) => contrast(color, next.user) >= READABLE);
+    return next;
+  }
+  const basics = [next.bg, next.text];
+  const readOn = (other) => basics.reduce((best, color) => contrast(color, other) > contrast(best, other) ? color : best);
+  if (user === void 0 && userText !== void 0 && contrast(next.userText, next.user) < READABLE) next.userText = readOn(next.user);
+  if (userText === void 0 && user !== void 0 && contrast(next.user, next.userText) < READABLE) next.user = readOn(next.userText);
+  return next;
+}
+function moveBasics(colors, change) {
+  const base = colors.base ?? Object.fromEntries(BASE_KEYS.map((key) => [key, colors[key]]));
+  const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change });
+  return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
+}
+function moveAccent(colors, accent) {
+  const follow = (mode) => bubbleFollows({ ...mode, accent: colors.accent }) ? { ...mode, user: bubbleTint(accent, luminance(mode.userText) > 0.4) } : mode;
+  return { ...follow(colors), accent, ...colors.base ? { base: follow(colors.base) } : {} };
+}
+var hslOf = (hex) => {
+  const [r, g, b2] = channels(hex).map((value) => value / 255);
+  const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
+  const l = (hi + lo) / 2;
+  if (hi === lo) return [0, 0, l];
+  const d = hi - lo;
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h146 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h146 < 0 ? h146 + 360 : h146, s, l];
+};
+var hexOfHsl = (h146, s, l) => {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(h146 / 60 % 2 - 1));
+  const m = l - c / 2;
+  const rgb = h146 < 60 ? [c, x, 0] : h146 < 120 ? [x, c, 0] : h146 < 180 ? [0, c, x] : h146 < 240 ? [0, x, c] : h146 < 300 ? [x, 0, c] : [c, 0, x];
+  return toHex(rgb.map((value) => (value + m) * 255));
+};
+var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
+var TEXT_TARGET = 7;
+var readableOn = (ink, canvas) => {
+  const pure = contrast("#000000", canvas) >= contrast("#ffffff", canvas) ? "#000000" : "#ffffff";
+  if (contrast(ink, canvas) >= TEXT_TARGET) return ink;
+  for (let step = 1; step <= 6; step += 1) {
+    const moved = toward(ink, pure, step / 6);
+    if (contrast(moved, canvas) >= TEXT_TARGET) return moved;
+  }
+  return pure;
+};
+function deriveThemeMode(canvasHex, accentHex, appearance) {
+  if (!isHex(canvasHex) || !isHex(accentHex)) throw new TypeError("A canvas and an accent as #rrggbb colors");
+  const canvas = canvasHex.toLowerCase();
+  const accent = accentHex.toLowerCase();
+  const [hue, saturation, lightness] = hslOf(canvas);
+  const dark = appearance === void 0 ? lightness < 0.5 : appearance === "dark";
+  const step = (delta) => hexOfHsl(hue, saturation, Math.min(1, Math.max(0, lightness + delta)));
+  const text = readableOn(dark ? "#f2f2f2" : "#141414", canvas);
+  const awaySign = contrast(text, "#000000") > contrast(text, "#ffffff") ? -1 : 1;
+  const surface = (delta) => {
+    const preferred = step(delta);
+    if (contrast(text, preferred) >= READABLE) return preferred;
+    return step(awaySign * Math.abs(delta));
+  };
+  return {
+    accent,
+    bg: canvas,
+    text,
+    sidebar: surface(dark ? 0.03 : -0.03),
+    bubble: surface(dark ? 0.075 : -0.075),
+    // Cards float a little lighter than the canvas in both modes.
+    card: surface(0.045),
+    user: accent,
+    userText: accentInk(accent)
+  };
+}
+
 // src/client/vscode-theme-import.js
 function walkJsonc(source, visit) {
   const n = source.length;
@@ -83835,6 +83915,118 @@ function TokenPanel({ connector, actions, run: run2, onDone = null, busy = false
     )
   );
 }
+function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) {
+  const [loadedDetail, setLoadedDetail] = (0, import_react67.useState)(null);
+  const [loadError, setLoadError] = (0, import_react67.useState)(null);
+  const [name, setName] = (0, import_react67.useState)(null);
+  const [target, setTarget] = (0, import_react67.useState)(null);
+  const [argsText, setArgsText] = (0, import_react67.useState)(null);
+  (0, import_react67.useEffect)(() => {
+    let live2 = true;
+    setLoadedDetail(null);
+    setLoadError(null);
+    setName(null);
+    setTarget(null);
+    setArgsText(null);
+    void Promise.resolve(actions.sideCall("connector-detail", { id: connector.id })).then(
+      (value) => {
+        if (!live2) return;
+        const next = value?.custom ?? value;
+        if (next === null || typeof next !== "object" || next.url === void 0 && next.command === void 0) {
+          setLoadError({ id: connector.id, message: t("Failed to load") });
+          return;
+        }
+        setLoadError(null);
+        setLoadedDetail({ id: connector.id, custom: next });
+      },
+      (failure) => {
+        if (live2) setLoadError({ id: connector.id, message: failure?.message ?? String(failure) });
+      }
+    );
+    return () => {
+      live2 = false;
+    };
+  }, [connector.id]);
+  const detail = loadedDetail?.id === connector.id ? loadedDetail.custom : null;
+  const loadErrorText = loadError?.id === connector.id ? loadError.message : null;
+  const custom = detail ?? {};
+  const isUrl = custom.url !== void 0;
+  const loaded = detail !== null;
+  const nameValue = name ?? custom.name ?? "";
+  const targetValue = target ?? (isUrl ? custom.url ?? "" : custom.command ?? "");
+  const argsValue = argsText ?? JSON.stringify(custom.args ?? []);
+  const locked = disabled || !loaded;
+  const headerCount = custom.headerCount ?? Object.keys(custom.headers ?? {}).length;
+  const envCount = custom.envCount ?? Object.keys(custom.env ?? {}).length;
+  const urlChanged = isUrl && targetValue.trim() !== (custom.url ?? "").trim();
+  const addressChangeWarning = !urlChanged ? null : custom.oauth === true ? t("Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.") : headerCount > 0 ? t("Changing the address clears the saved headers for the old server.") : null;
+  const argsOk = isUrl || (() => {
+    try {
+      const parsed = JSON.parse(argsValue || "[]");
+      return Array.isArray(parsed) && parsed.every((item) => typeof item === "string");
+    } catch {
+      return false;
+    }
+  })();
+  const ready = nameValue.trim() !== "" && targetValue.trim() !== "" && argsOk;
+  const save = () => {
+    if (locked || !ready) return;
+    const patch = { name: nameValue.trim() };
+    if (isUrl) {
+      if (urlChanged) patch.url = targetValue.trim();
+    } else {
+      const command = targetValue.trim();
+      if (command !== (custom.command ?? "").trim()) patch.command = command;
+      const args = JSON.parse(argsValue || "[]");
+      if (JSON.stringify(args) !== JSON.stringify(custom.args ?? [])) patch.args = args;
+    }
+    void run2(actions.sideCall("connector-update", { id: connector.id, ...patch }), onDone);
+  };
+  if (loadErrorText !== null) {
+    return (0, import_react67.createElement)(
+      "div",
+      { className: "bt-connector-form" },
+      (0, import_react67.createElement)("div", { className: "bt-connector-error", role: "alert" }, hostText(loadErrorText)),
+      (0, import_react67.createElement)(
+        "div",
+        { className: "bt-connector-form-row" },
+        (0, import_react67.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel"))
+      )
+    );
+  }
+  if (!loaded) {
+    return (0, import_react67.createElement)(
+      "div",
+      { className: "bt-connector-form", "data-state": "loading" },
+      (0, import_react67.createElement)("div", { className: "bt-connector-wait", role: "status" }, t("Loading…")),
+      (0, import_react67.createElement)(
+        "div",
+        { className: "bt-connector-form-row" },
+        (0, import_react67.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel"))
+      )
+    );
+  }
+  return (0, import_react67.createElement)(
+    "div",
+    { className: "bt-connector-form" },
+    (0, import_react67.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: t("Name"), value: nameValue, spellCheck: false, disabled: locked, onChange: (e) => setName(e.target.value) }),
+    isUrl ? (0, import_react67.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: targetValue, spellCheck: false, disabled: locked, onChange: (e) => setTarget(e.target.value) }) : [
+      (0, import_react67.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: targetValue, spellCheck: false, disabled: locked, onChange: (e) => setTarget(e.target.value) }),
+      (0, import_react67.createElement)("input", { key: "args", className: "bt-input", "aria-label": t("Arguments"), placeholder: '["--port", "1933"]', value: argsValue, spellCheck: false, disabled: locked, onChange: (e) => setArgsText(e.target.value) })
+    ],
+    // Counts only: saved header/env values never reach the edit form.
+    isUrl && headerCount > 0 ? (0, import_react67.createElement)("span", { className: "bt-set-hint" }, t("Saved headers: {count}", { count: headerCount })) : null,
+    !isUrl && envCount > 0 ? (0, import_react67.createElement)("span", { className: "bt-set-hint" }, t("Saved environment variables: {count}", { count: envCount })) : null,
+    addressChangeWarning ? (0, import_react67.createElement)("span", { className: "bt-set-hint", "data-error": true, role: "alert" }, addressChangeWarning) : null,
+    urlChanged ? null : (0, import_react67.createElement)("span", { className: "bt-set-hint" }, t("Editing keeps this connector and its per-Bot access; only the name and address/command change.")),
+    (0, import_react67.createElement)(
+      "div",
+      { className: "bt-connector-form-row" },
+      (0, import_react67.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: onDone }, t("Cancel")),
+      (0, import_react67.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: locked || !ready, onClick: save }, t("Save changes"))
+    )
+  );
+}
 var X_MODES = [["cli", "Grok Build"], ["api", "X Platform API"]];
 var X_CONSOLE_URL = "https://console.x.com";
 var X_DEFAULT_REDIRECT_URI = "http://127.0.0.1:56122/callback";
@@ -84128,12 +84320,18 @@ function ConnectorRow({ connector, actions, readOnly = false, onUseLocal = null,
   const button = (label, onClick, primary = false) => (0, import_react67.createElement)("button", { type: "button", className: primary ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
     if (!readOnly) onClick();
   } }, label);
+  const edit = connector.custom && form !== "edit" ? button(t("Edit"), () => setForm("edit")) : null;
   let actionsNode = null;
-  if (onConnect && !allowlistBlocked && connector.state !== "ready") {
+  if (onConnect && !allowlistBlocked && connector.state !== "ready" && !form) {
     const waiting = pending || installingCli || connector.state === "connecting";
     const neverConnected = connector.auth?.kind === "oauth" && !connector.custom && connector.readOnly === void 0;
     actionsNode = [
       waiting ? pending || installingCli ? (0, import_react67.createElement)("button", { key: "go", type: "button", className: "bt-send bt-soft-sm", disabled: locked, onClick: () => onConnect() }, t("Continue")) : null : (0, import_react67.createElement)("button", { key: "go", type: "button", className: "bt-send bt-soft-sm", disabled: locked, onClick: () => onConnect() }, connector.state === "needs-sign-in" ? t("Sign in again") : connector.state === "needs-client" ? t("Continue") : connector.state === "error" ? t("Try again") : t("Connect")),
+      // A custom connector in a failed/off/needs-sign-in state must remain editable in
+      // the dialog-backed detail view so a typo or moved endpoint can be fixed in place.
+      connector.custom && !waiting && connector.state !== "needs-client" ? (0, import_react67.createElement)("button", { key: "edit", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
+        if (!readOnly) setForm("edit");
+      } }, t("Edit")) : null,
       // Nothing is saved for an app that has never been connected, so there is nothing to disconnect.
       waiting && (pending || installingCli || neverConnected) || connector.state === "needs-client" && !connector.custom ? (0, import_react67.createElement)("button", { key: "end", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")) : on2 || connector.custom ? (0, import_react67.createElement)("button", { key: "end", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => void run2(actions.connectorDisconnect(connector.id)) }, connector.custom ? t("Remove") : neverConnected ? t("Dismiss") : t("Disconnect")) : null
     ];
@@ -84141,9 +84339,9 @@ function ConnectorRow({ connector, actions, readOnly = false, onUseLocal = null,
   else if (allowlistBlocked) actionsNode = connector.state === "needs-sign-in" ? button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
   else if (installingCli) actionsNode = button(t("Cancel"), () => void run2(actions.connectorCancel(connector.id)));
   else if (isDualSetup) actionsNode = on2 ? button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
-  else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn, detail), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
-  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" || connector.auth?.kind === "oauth" && signsInAgain(connector) ? signIn : () => void run2(actions.connectorRetry(connector.id)), detail), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
-  else if (on2) actionsNode = button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)));
+  else if (connector.state === "needs-sign-in") actionsNode = [edit, button(t("Sign in again"), signIn, detail), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
+  else if (connector.state === "error") actionsNode = [edit, button(t("Try again"), connector.auth?.kind === "cli" || connector.auth?.kind === "oauth" && signsInAgain(connector) ? signIn : () => void run2(actions.connectorRetry(connector.id)), detail), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
+  else if (on2) actionsNode = [edit, button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
   else {
     actionsNode = [
       connector.auth?.kind === "oauth" && connector.auth.token === true && connector.auth.client?.id ? (0, import_react67.createElement)("button", { key: "token", type: "button", className: "bt-connector-link", disabled: locked, onClick: () => {
@@ -84151,6 +84349,9 @@ function ConnectorRow({ connector, actions, readOnly = false, onUseLocal = null,
       } }, t("Use a token instead")) : null,
       (0, import_react67.createElement)("button", { key: "connect", type: "button", className: detail ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm", disabled: locked, onClick: connect }, busy ? t("Connecting…") : t("Connect")),
       // An added server that has no sign-in token yet still needs a way to be removed.
+      connector.custom ? (0, import_react67.createElement)("button", { key: "edit", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
+        if (!readOnly) setForm("edit");
+      } }, t("Edit")) : null,
       connector.custom ? (0, import_react67.createElement)("button", { key: "remove", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
         if (!readOnly) void run2(actions.connectorDisconnect(connector.id));
       } }, t("Remove")) : null
@@ -84161,9 +84362,10 @@ function ConnectorRow({ connector, actions, readOnly = false, onUseLocal = null,
   const showCliPanel = (inPlace || connector.state === "ready") && connector.auth?.kind === "cli" && !installingCli && !pending && !readOnly && (connector.state !== "ready" || connector.mode !== "api" && connector.mode !== "oauth");
   const showAllowlist = allowlistBlocked && !pending?.kind;
   const showClient = inPlace && !readOnly && connector.state === "needs-client" && !pending?.kind;
+  const showEdit = !readOnly && form === "edit";
   const showToken = inPlace && !readOnly && form === "token";
   const showSignIn = inPlace && Boolean(pending?.kind);
-  const hasPanel = Boolean(showSignIn || showCliPanel || showAllowlist || showClient || showToken);
+  const hasPanel = Boolean(showSignIn || showCliPanel || showAllowlist || showClient || showEdit || showToken);
   if (detail) {
     return (0, import_react67.createElement)(
       "div",
@@ -84203,6 +84405,10 @@ function ConnectorRow({ connector, actions, readOnly = false, onUseLocal = null,
         } }) : null,
         showAllowlist ? (0, import_react67.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
         showClient ? (0, import_react67.createElement)(ClientPanel, { connector, actions, run: run2, busy }) : null,
+        showEdit ? (0, import_react67.createElement)(EditPanel, { connector, actions, run: run2, onDone: () => {
+          setForm(null);
+          setError(null);
+        }, disabled: busy || readOnly }) : null,
         showToken ? (0, import_react67.createElement)(TokenPanel, { connector, actions, run: run2, busy, onDone: () => {
           setForm(null);
           setError(null);
@@ -84249,6 +84455,10 @@ function ConnectorRow({ connector, actions, readOnly = false, onUseLocal = null,
     } }) : null,
     showAllowlist ? (0, import_react67.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
     showClient ? (0, import_react67.createElement)(ClientPanel, { connector, actions, run: run2, busy }) : null,
+    showEdit ? (0, import_react67.createElement)(EditPanel, { connector, actions, run: run2, onDone: () => {
+      setForm(null);
+      setError(null);
+    }, disabled: busy || readOnly }) : null,
     showToken ? (0, import_react67.createElement)(TokenPanel, { connector, actions, run: run2, busy, onDone: () => {
       setForm(null);
       setError(null);

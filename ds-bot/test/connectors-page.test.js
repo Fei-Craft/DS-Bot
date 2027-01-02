@@ -1394,6 +1394,131 @@ test('Recommended grid features Feishu in place of Slack', () => {
   assert.ok(!text.includes('Slack'), 'Slack is no longer in Recommended')
 })
 
+test('the edit form waits for connector detail, shows saved header/env counts and warns on an address change', async () => {
+  const updates = []
+  const pending = Promise.withResolvers()
+  const actions = {
+    sideCall: (name, body) => {
+      if (name === 'connector-detail') return pending.promise
+      const { id, ...patch } = body
+      updates.push({ id, patch })
+      return Promise.resolve({ connectors: [] })
+    },
+    connectorDisconnect: () => Promise.resolve(),
+    connectorRetry: () => Promise.resolve(),
+    connectorConnect: () => Promise.resolve(),
+  }
+  const connector = {
+    id: 'mine', name: 'Mine', category: 'custom', about: 'https://a.test/mcp',
+    auth: { kind: 'custom' }, custom: true, state: 'off', offFor: [], tools: 0,
+  }
+  slots.length = 0
+  effects.length = 0
+  active = () => expand(ConnectorRow({ connector, actions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  // Detail is still loading: a neutral placeholder appears instead of an empty stdio form.
+  assert.ok(flatten(concrete).join(' ').includes('Loading…'))
+  assert.equal(collect(n => n.type === 'input').length, 0, 'no name/command/argument inputs before the detail arrives')
+
+  pending.resolve({ id: 'mine', custom: { name: 'Mine', url: 'https://a.test/mcp', headerCount: 2, envCount: 0 } })
+  await flush()
+  const loadedText = flatten(concrete).join(' ')
+  assert.ok(loadedText.includes('Saved headers: 2'), 'saved header count is shown')
+  assert.ok(!loadedText.includes('X-Api-Key') && !loadedText.includes('X-Team'), 'header names and values are not shown')
+  assert.equal(collect(n => n.type === 'input' && n.props?.value === 'one').length, 0, 'header values never reach the form')
+  assert.ok(loadedText.includes('Editing keeps this connector and its per-Bot access'), 'generic hint shows before an address change')
+
+  fill('Server address', 'https://b.test/mcp')
+  const changedText = flatten(concrete).join(' ')
+  // A non-OAuth address connector has no sign-in flow: warn only about headers.
+  assert.ok(changedText.includes('Changing the address clears the saved headers for the old server.'), 'non-OAuth address change warning appears')
+  assert.ok(!changedText.includes('You will need to authorize again'), 'no re-authorization warning without an OAuth sign-in')
+  assert.ok(!changedText.includes('only the name and address/command change'), 'generic hint is hidden while the warning applies')
+  click('Save changes')
+  await flush()
+  // The edit form still sends only name+url: the host clears the old headers.
+  assert.deepEqual(structuredClone(updates), [{ id: 'mine', patch: { name: 'Mine', url: 'https://b.test/mcp' } }])
+
+  // Command connectors show the saved environment variable count instead of values.
+  const command = { ...connector, id: 'cmdmine', name: 'CmdMine', about: 'npx -y cmd' }
+  const commandDetail = () => Promise.resolve({ id: 'cmdmine', custom: { name: 'CmdMine', command: 'npx -y cmd', args: [], envCount: 2, headerCount: 0 } })
+  const commandActions = {
+    ...actions,
+    sideCall: (name, body) => (name === 'connector-detail' ? commandDetail() : actions.sideCall(name, body)),
+  }
+  slots.length = 0
+  effects.length = 0
+  active = () => expand(ConnectorRow({ connector: command, actions: commandActions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  await flush()
+  const commandText = flatten(concrete).join(' ')
+  assert.ok(commandText.includes('Saved environment variables: 2'), 'saved environment variable count is shown')
+  assert.ok(!commandText.includes('FIRST') && !commandText.includes('SECOND'), 'environment variable names and values are not shown')
+  assert.ok(!commandText.includes('Changing the address clears'), 'no address-change warning for a command connector')
+
+  // An OAuth address connector keeps the re-authorization warning on address change.
+  const oauthConnector = { ...connector, id: 'oauthmine', name: 'OAuthMine' }
+  const oauthDetail = () => Promise.resolve({ id: 'oauthmine', custom: { name: 'OAuthMine', url: 'https://a.test/mcp', oauth: true, headerCount: 1, envCount: 0 } })
+  const oauthActions = {
+    ...actions,
+    sideCall: (name, body) => (name === 'connector-detail' ? oauthDetail() : actions.sideCall(name, body)),
+  }
+  slots.length = 0
+  effects.length = 0
+  active = () => expand(ConnectorRow({ connector: oauthConnector, actions: oauthActions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  await flush()
+  fill('Server address', 'https://b.test/mcp')
+  const oauthText = flatten(concrete).join(' ')
+  assert.ok(oauthText.includes('Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.'), 'OAuth warning includes re-authorization')
+})
+
+test('an imported address with surrounding whitespace is not an address change and a rename sends no url', async () => {
+  const updates = []
+  const actions = {
+    sideCall: (name, body) => {
+      if (name === 'connector-detail') return Promise.resolve({ id: 'spaced', custom: { name: 'Spaced', url: '  https://spaced.test/mcp  ', headerCount: 2, envCount: 0 } })
+      const { id, ...patch } = body
+      updates.push({ id, patch })
+      return Promise.resolve({ connectors: [] })
+    },
+    connectorDisconnect: () => Promise.resolve(),
+    connectorRetry: () => Promise.resolve(),
+    connectorConnect: () => Promise.resolve(),
+  }
+  const connector = {
+    id: 'spaced', name: 'Spaced', category: 'custom', about: 'https://spaced.test/mcp',
+    auth: { kind: 'custom' }, custom: true, state: 'off', offFor: [], tools: 0,
+  }
+  slots.length = 0
+  effects.length = 0
+  active = () => expand(ConnectorRow({ connector, actions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  await flush()
+  const loaded = flatten(concrete).join(' ')
+  assert.ok(!loaded.includes('Changing the address clears'), 'surrounding whitespace is not reported as an address change')
+  assert.ok(loaded.includes('Editing keeps this connector and its per-Bot access'), 'the generic edit hint stays visible')
+  click('Save changes')
+  await flush()
+  assert.deepEqual(structuredClone(updates), [{ id: 'spaced', patch: { name: 'Spaced' } }], 'the unchanged (whitespace-padded) url is omitted from the patch')
+})
+
 test('a failed app that was never connected signs in again in place, and an unfinished client form can be canceled', async () => {
   const calls = []
   const linear = extra => ({ id: 'linear', name: 'Linear', category: 'work', auth: { kind: 'oauth' }, ...extra })
@@ -1410,4 +1535,91 @@ test('a failed app that was never connected signs in again in place, and an unfi
   click('Cancel')
   await flush()
   assert.deepEqual(calls, [['connectorCancel', 'linear']])
+})
+
+test('dialog-backed detail rows keep Edit available for custom connectors in non-ready states and hide actions while editing', () => {
+  let connector = { id: 'broken', name: 'Broken', category: 'custom', about: 'npx bad', auth: { kind: 'custom' }, custom: true, state: 'error', offFor: [], tools: 0 }
+  const actions = { sideCall: () => new Promise(() => {}) }
+  for (const state of ['error', 'off', 'needs-sign-in']) {
+    slots.length = 0
+    effects.length = 0
+    connector = { ...connector, id: `broken-${state}`, state }
+    active = () => expand(ConnectorRow({ connector, actions, detail: true, onConnect: () => {} }))
+    rerender()
+    assert.ok(collect(n => n.type === 'button' && flatten(n).join('') === 'Edit').length >= 1, `custom connector in ${state} state has an Edit button`)
+  }
+  slots.length = 0
+  effects.length = 0
+  connector = { ...connector, id: 'broken-edit', state: 'error' }
+  active = () => expand(ConnectorRow({ connector, actions, detail: true, onConnect: () => {} }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Edit').length, 0, 'row action buttons are hidden while editing')
+  assert.ok(flatten(concrete).join(' ').includes('Loading…'), 'the edit panel opens in place')
+})
+
+test('the edit form resets when the connector changes and treats an empty detail response as a load error', async () => {
+  const one = Promise.withResolvers()
+  const details = {
+    one: one.promise,
+    two: Promise.resolve({ id: 'two', custom: { name: 'Two', url: 'https://two.test/mcp', headerCount: 0, envCount: 0 } }),
+    three: Promise.resolve({}),
+  }
+  const updates = []
+  const actions = {
+    sideCall: (name, body) => {
+      if (name === 'connector-detail') return details[body.id]
+      const { id, ...patch } = body
+      updates.push({ id, patch })
+      return Promise.resolve({ connectors: [] })
+    },
+    connectorDisconnect: () => Promise.resolve(),
+    connectorRetry: () => Promise.resolve(),
+    connectorConnect: () => Promise.resolve(),
+  }
+  let connector = { id: 'one', name: 'One', category: 'custom', about: 'https://one.test/mcp', auth: { kind: 'custom' }, custom: true, state: 'off', offFor: [], tools: 0 }
+  slots.length = 0
+  effects.length = 0
+  active = () => expand(ConnectorRow({ connector, actions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  one.resolve({ id: 'one', custom: { name: 'One', url: 'https://one.test/mcp', headerCount: 0, envCount: 0 } })
+  await flush()
+  fill('Name', 'Edited One')
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Name')[0]?.props?.value, 'Edited One')
+
+  // The same EditPanel instance is handed another connector: it must drop the
+  // old detail and edits instead of showing or saving them for the new one.
+  connector = { ...connector, id: 'two', name: 'Two', about: 'https://two.test/mcp' }
+  effects.length = 0
+  collectEffects = true
+  rerender()
+  collectEffects = false
+  runEffects()
+  assert.ok(flatten(concrete).join(' ').includes('Loading…'), 'the new connector starts from a neutral loading state')
+  assert.equal(collect(n => n.type === 'input').length, 0, 'the previous connector edits are not shown for the new one')
+  await flush()
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Name')[0]?.props?.value, 'Two', 'the new connector detail prefills fresh')
+  click('Save changes')
+  await flush()
+  assert.deepEqual(structuredClone(updates), [{ id: 'two', patch: { name: 'Two' } }], 'saving targets the new connector with its own fields (unchanged url is omitted)')
+
+  // A detail response missing both url and command is a load error, not a blank stdio form.
+  slots.length = 0
+  effects.length = 0
+  connector = { ...connector, id: 'three', name: 'Three' }
+  active = () => expand(ConnectorRow({ connector, actions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  await flush()
+  assert.ok(flatten(concrete).join(' ').includes('Failed to load'), 'an empty detail payload shows a load error')
+  assert.equal(collect(n => n.type === 'input').length, 0, 'no blank stdio form is rendered for an empty response')
 })
