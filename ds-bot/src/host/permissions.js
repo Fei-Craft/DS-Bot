@@ -26,6 +26,11 @@ export function install(rt) {
   }
 
   const roomOfSession = sessionId => rt.roomOf(executionRoomId(rt, sessionId))
+  const isReadOnlyWorker = sessionId =>
+    rt.workerAccessOf?.(sessionId) === 'read' || rt.workerOwners?.get(sessionId)?.access === 'read'
+  const capPresetForSession = (sessionId, wanted) => (
+    wanted !== undefined && isReadOnlyWorker(sessionId) ? 'read-only' : wanted
+  )
   // Update resident Workers now. Cold Workers reapply the effective preset
   // before followup, without paging every historical session into memory.
   const workersOf = bot => Array.from(rt.workerOwners?.values() ?? []).filter(w => w.botId === bot.id && w.sessionId
@@ -37,21 +42,26 @@ export function install(rt) {
   // for while the resolve ran wins over the one still being applied.
   async function preparePreset(sessionId, name, restartCli) {
     const agent = await rt.resolveAgent(sessionId)
-    if (restartCli && (typeof name === 'function' ? name() : name)) await rt.closeLocalAgentSession?.(sessionId, 'the permission mode changed')
+    const raw = typeof name === 'function' ? name() : name
+    const effective = capPresetForSession(sessionId, raw)
+    const shouldRestart = restartCli && effective
+      && !(isReadOnlyWorker(sessionId) && rt.localAgentLaunchPreset?.(sessionId) === 'read-only')
+    if (shouldRestart) await rt.closeLocalAgentSession?.(sessionId, 'the permission mode changed')
     return (wanted = typeof name === 'function' ? name() : name, clearPolicy = true) =>
       writePreset(agent, sessionId, wanted, clearPolicy)
   }
 
   function writePreset(agent, sessionId, wanted, clearPolicy) {
-    if (wanted) {
-      if (wanted === 'review') {
+    const effective = capPresetForSession(sessionId, wanted)
+    if (effective) {
+      if (effective === 'review') {
         if (!reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
         setSandboxMode(agent.session, 'workspace-write')
         ctx.get('approval').setPolicy(agent, 'ask')
-      } else presets().set(agent.session, wanted)
+      } else presets().set(agent.session, effective)
       if (clearPolicy && rt.state?.approvalPolicies) delete rt.state.approvalPolicies[sessionId]
     }
-    return wanted
+    return effective
   }
 
   async function setPreset(sessionId, name, restartCli = false) {
@@ -63,6 +73,15 @@ export function install(rt) {
   // Returns the preset it set, or undefined when it set none.
   async function applyPermission(bot, sessionId, room = roomOfSession(sessionId)) {
     stagedSessions.get(bot)?.sessions.set(sessionId, room)
+    if (isReadOnlyWorker(sessionId)) {
+      const service = presets()
+      // Fail closed: a read-only Worker must never run writable when DSH lacks permission presets.
+      if (service === undefined) {
+        throw Object.assign(new Error('Read-only Worker requires permission presets in this DeepSeek Harness'), { code: 'READ_ONLY_UNSUPPORTED' })
+      }
+      if (typeof service.resolve === 'function') service.resolve('read-only')
+      return setPreset(sessionId, () => 'read-only')
+    }
     // An unset override on a reused Worker must undo its persisted preset,
     // not leave a former group's full-access sandbox on the next run.
     const name = () => room?.permission ?? bot.permission
@@ -183,6 +202,7 @@ export function install(rt) {
         request.applied = wanted
         request.seq = mine
         return Promise.all([...current.keys()].map(async id => {
+          if (isReadOnlyWorker(id) && rt.localAgentLaunchPreset?.(id) === 'read-only') return
           try {
             await rt.closeLocalAgentSession?.(id, 'the permission mode changed')
           } catch (error) {
@@ -220,7 +240,8 @@ export function install(rt) {
       let applied
       for (const sessionId of own()) {
         if (request.seq !== mine) break
-        applied = await applyTo(sessionId)
+        const res = await applyTo(sessionId)
+        if (res !== undefined && !isReadOnlyWorker(sessionId)) applied = res
       }
       if (applied !== undefined) request.applied = applied
     } catch (error) {
@@ -285,7 +306,8 @@ export function install(rt) {
       for (const task of [...activeTasksOf(bot), ...workersOf(bot)]) {
         if (roomRequests.get(room) !== request) break
         if (task.roomId !== room.id) continue
-        const requested = wanted ?? bot.permission ?? service.catalog().defaultPreset
+        const readOnlyWorker = isReadOnlyWorker(task.sessionId)
+        const requested = readOnlyWorker ? 'read-only' : (wanted ?? bot.permission ?? service.catalog().defaultPreset)
         const requestedPreset = requested === 'review' ? 'workspace-write' : requested
         const launchPreset = rt.localAgentLaunchPreset?.(task.sessionId)
         // The adapter records the mode the live CLI actually opened with, including
@@ -293,7 +315,7 @@ export function install(rt) {
         const restart = launchPreset === undefined || launchPreset !== requestedPreset
         await setPreset(task.sessionId, () => roomRequests.get(room) === request
           && (room.permission !== undefined || requests.get(botId)?.seq === seq)
-          ? room.permission ?? bot.permission ?? service.catalog().defaultPreset : undefined, restart)
+          ? (readOnlyWorker ? 'read-only' : room.permission ?? bot.permission ?? service.catalog().defaultPreset) : undefined, restart)
           .catch(error => rt.warn('ds-bot: permission for task %s of %s in %s not applied: %s', task.id, bot.name, room.name, error))
       }
     }
@@ -326,6 +348,14 @@ export function install(rt) {
         : (await rt.resolveAgent(parent).catch(() => undefined))?.session?.header
     }
     if (!owner) return
+    // A read-only Worker (and any subagent under it) must never be widened to workspace-write by review policy.
+    if (isReadOnlyWorker(sessionId) || isReadOnlyWorker(owner.id)) {
+      const sandboxPolicy = ctx.get?.('sandboxPolicy')
+      if (sandboxPolicy && sandboxPolicy.resolve({ session: agent.session }).mode !== 'read-only') {
+        setSandboxMode(agent.session, 'read-only')
+      }
+      return
+    }
     const wanted = owner.room?.permission ?? owner.bot.permission
     const saved = rt.state.approvalPolicies ??= {}
     if (wanted === 'review') {
@@ -452,6 +482,7 @@ export function install(rt) {
     if (!sessionHasFullAccessKnobs(session)) return false
 
     const sid = session.id ?? agent?.id
+    if (isReadOnlyWorker(sid)) return false
     if (!isDelegatedSubagent(agent, session)) {
       const owner = directOwnerOf(sid)
       if (owner !== undefined) {
@@ -469,6 +500,7 @@ export function install(rt) {
     while (id !== undefined && seen.size < 16) {
       if (seen.has(id)) return false
       seen.add(id)
+      if (isReadOnlyWorker(id)) return false
       const owner = directOwnerOf(id)
       if (owner !== undefined) {
         const configured = configuredPermissionOf(owner.room, owner.bot)

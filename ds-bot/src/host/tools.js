@@ -1772,10 +1772,19 @@ export function install(rt) {
   }))
 
   ctx.on('tools/execute', async (exec, next) => {
+    if (exec.name === WORKING_DIRECTORY_TOOL) {
+      const sid = exec.agent?.id ?? exec.agent?.session?.id
+      if (rt.workerOwners?.has(sid)) {
+        throw new Error('Workers cannot change the Bot working directory; specify work_dir when starting the Worker.')
+      }
+    }
     const cd = exec.name === WORKING_DIRECTORY_TOOL && typeof exec.arguments?.cd === 'string' ? exec.arguments.cd : ''
     const session = exec.agent?.session
     if (cd === '' || session === undefined) return next()
     await rt.load()
+    if (rt.workerOwners?.has(exec.agent.id)) {
+      throw new Error('Workers cannot change the Bot working directory; specify work_dir when starting the Worker.')
+    }
     const bot = callerBot(exec)
     if (bot === undefined) return next()
     const taskEntry = rt.taskBySession?.(exec.agent.id)?.task

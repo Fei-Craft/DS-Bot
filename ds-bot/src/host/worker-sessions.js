@@ -1,16 +1,33 @@
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
+import { isAbsolute, resolve } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { LAZY_MCP_TOOLS, SOURCE_KIND, TASK_HIDDEN_GLOBAL_TOOLS, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
+import { LAZY_MCP_TOOLS, SOURCE_KIND, TASK_HIDDEN_GLOBAL_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL, WORKER_TOOLS } from './constants.js'
 import { isContextOnlySource } from './context-messages.js'
+import { expandHome } from './folders.js'
 import { sameImOrigin } from './im/origin.js'
-import { splitRef } from './text.js'
+import { splitRef, unquote } from './text.js'
 import { WORKER_REF_PREFIX } from '../shared/worker-source.js'
 import { workerLook } from './worker-look.js'
 import { WORKER_LIMITS, activeWorker, checkBatchSize, waitingWorker } from './worker-journal.js'
 import { compactResult, workerEnvelope, workerHistory, workerJobOutcome, workerReceipt, workerTurn } from './worker-receipt.js'
 import { workerLive } from './worker-live.js'
 import { workerRoute } from './worker-routing.js'
+import {
+  cleanupManagedWorktree,
+  createManagedWorktree,
+  inspectManagedWorktree,
+  isInsideManagedWorktreeRoot,
+  isWithinCanonical,
+  lockKeyOf,
+  resolveWorktreeRoot,
+  rollbackManagedWorktree,
+  sameCanonicalPath,
+  validateWorktreeRoot,
+  verifyGitWorktreeSource,
+} from './worker-worktree.js'
 
 const workerOnly = new Set(['worker_report', 'worker_ask_router'])
 const commands = new Set(WORKER_TOOLS.filter(name => !workerOnly.has(name)))
@@ -25,6 +42,71 @@ const routerTools = new Set([
 const privateTools = new Set(TEAM_TOOLS.filter(name => ![
   ...workerOnly, ...LAZY_MCP_TOOLS, 'read_browser', 'open_browser', 'read_document', 'list_capabilities', 'use_pack', 'drop_pack',
 ].includes(name)))
+// Deterministic read-only blocklist enforced in both allowed() and tools/execute
+// so DSH 0.2.2 toolSet caching and bridged MCP calls cannot bypass read-only mode.
+const readOnlyBlockedTools = new Set([
+  'write', 'write_file', 'edit', 'edit_file', 'apply_patch', 'str_replace_editor',
+  'multi_edit', 'notebook_edit', 'delete_file', 'remove_file',
+  'move_file', 'rename_file', 'create_file', 'mkdir',
+  'bash', 'pwsh', 'shell', VAULT_SHELL_TOOL,
+  'terminal_open', 'terminal_send', 'terminal_close', 'terminal_signal',
+  'run_code', 'wait_for_script', 'cua', 'cua_run_code', 'job_kill',
+  'working_directory', 'enter_worktree', 'exit_worktree', 'load_workspace_dependencies',
+  'schedule_create', 'schedule_edit', 'schedule_delete', 'group_schedule_create', 'schedule_script',
+  'create_goal', 'update_goal', 'team_task_create', 'team_task_update',
+  'subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code',
+  'send_message', 'session_send_message', 'interrupt_agent', 'timeline_reply',
+  'install_plugin', 'uninstall_plugin', 'plugin_manager',
+  'use_pack', 'drop_pack',
+  'mail_send', 'mail_draft', 'mail_update',
+  'x_post_tweet', 'x_delete_tweet', 'x_like_post', 'x_repost', 'x_bookmark_post', 'x_send_dm',
+  'document_convert', 'document_recalculate', 'office_convert', 'office_recalculate',
+  'open_browser', 'browser_exec', 'browser_task',
+  'browser_open', 'browser_click', 'browser_type', 'browser_select', 'browser_press',
+  'browser_upload', 'browser_tabs', 'browser_back', 'browser_handoff', 'browser_resume',
+  'computer_handoff',
+])
+const isReadOnlyBlockedTool = name => typeof name === 'string' && (
+  readOnlyBlockedTools.has(name)
+  || name.startsWith('cua_')
+  || name.startsWith('computer_')
+  || name.startsWith('subagent_')
+)
+const workerAccess = w => (w?.access === 'read' ? 'read' : 'write')
+function normalizeAccess(raw) {
+  if (raw === undefined) return 'write'
+  if (raw === 'read' || raw === 'write') return raw
+  throw new Error("Choose a supported access mode ('read' or 'write')")
+}
+function normalizeWorktreeMode(raw) {
+  if (raw === undefined) return 'none'
+  if (raw === 'none' || raw === 'auto') return raw
+  throw new Error("Choose a supported worktree mode ('none' or 'auto')")
+}
+function normalizeWorktreeRootArg(raw, worktreeMode) {
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'string' || raw.includes('\0') || raw.trim() === '') {
+    throw new Error('worktree_root must be a non-empty folder path')
+  }
+  if (worktreeMode !== 'auto') {
+    throw new Error("worktree_root can only be used with worktree='auto'")
+  }
+  return raw
+}
+const SOURCE_DIRTY_NOTE = 'Note: This Worker runs in an isolated Git worktree checked out at committed HEAD. Uncommitted changes in the source repository are not present here.'
+const publicWorktree = wt => (wt ? {
+  path: wt.path,
+  branch: wt.branch,
+  repoRoot: wt.repoRoot,
+  root: wt.root,
+  status: wt.status,
+  sourceDirty: wt.sourceDirty === true,
+  ...(wt.cleanedAt !== undefined ? { cleanedAt: wt.cleanedAt } : {}),
+} : undefined)
+const readOnlyUnsupported = model => Object.assign(
+  new Error(`READ_ONLY_UNSUPPORTED: ${model} does not have verified read-only support; choose a supported model or local agent, or use write access`),
+  { code: 'READ_ONLY_UNSUPPORTED' },
+)
 const required = description => ({ type: 'string', required: true, description })
 const workerId = required('Exact worker_id from worker_start or worker_list.')
 const wakesTurn = message => !isContextOnlySource(message?.source) && message?.source?.role !== 'task-handoff'
@@ -41,11 +123,12 @@ const receiptText = w => {
 }
 const briefOf = w => ({
   id: w.id, botId: w.botId, roomId: w.roomId, title: w.title, status: w.status, model: w.model,
-  profile: w.profile, revision: w.revision, delivery: w.delivery, runCount: w.runCount,
+  profile: w.profile, access: workerAccess(w), revision: w.revision, delivery: w.delivery, runCount: w.runCount,
   parentSessionId: w.parentSessionId, parentTurn: w.parentTurn,
   resultSessionId: w.resultSessionId, resultTurn: w.resultTurn, finishedAt: w.finishedAt,
   ...(w.hasOlder ? { hasOlder: true } : {}),
   ...(w.batchClosed ? { batchClosed: true } : {}),
+  ...(w.worktree ? { worktree: publicWorktree(w.worktree) } : {}),
   updatedAt: w.updatedAt, pending: w.edits?.length ?? 0,
   ...(w.report ? { report: { ...w.report, evidence: undefined } } : {}),
 })
@@ -99,7 +182,12 @@ export function install(rt) {
     }
     if (w.sessionId) owners.set(w.sessionId, w)
     for (const sid of w.previousSessions ?? []) {
-      owners.set(sid, { id: w.id, botId: w.botId, roomId: w.roomId, workDir: w.workDir, sessionId: sid, model: w.model, color: w.color, status: 'retired' })
+      owners.set(sid, {
+        id: w.id, botId: w.botId, roomId: w.roomId, workDir: w.workDir,
+        ...(w.baseWorkDir ? { baseWorkDir: w.baseWorkDir } : {}),
+        ...(w.worktree ? { worktree: w.worktree } : {}),
+        sessionId: sid, model: w.model, color: w.color, access: workerAccess(w), status: 'retired',
+      })
     }
   }
   function index() {
@@ -142,16 +230,72 @@ export function install(rt) {
     // The journal is authoritative. A team revision invalidates subscribed roster views.
     void rt.save().catch(error => rt.warn('ds-bot: worker revision: %s', error.message))
   }
+  const workerAccessOf = sessionId => {
+    const w = workerOf(sessionId)
+    return w ? workerAccess(w) : undefined
+  }
+  function checkReadOnlySupport(accessMode, model) {
+    if (accessMode !== 'read') return
+    if (rt.isLocalAgentRef?.(model) !== true) return
+    const tier = rt.localAgentReadOnlyTier?.(model)
+    if (tier !== 'sandbox' && tier !== 'advisory') throw readOnlyUnsupported(model)
+  }
+  function safeToolAnnotations(name, agent) {
+    try {
+      return ctx.tools?.get?.(name, agent)?.annotations
+    } catch {
+      return undefined
+    }
+  }
   function allowed(id, name, options) {
     if (router(id, options)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
     if (commands.has(name)) return false
-    if (owners.has(id)) return !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
+    if (owners.has(id)) {
+      // Workers must never invoke working_directory (which mutates host bot.workDir / room.memberDirs).
+      if (name === 'working_directory') return false
+      if (workerAccess(workerOf(id)) === 'read') {
+        if (isReadOnlyBlockedTool(name)) return false
+        if (!options?.executing && typeof name === 'string' && name.startsWith('mcp__')) {
+          const annotations = safeToolAnnotations(name)
+          if (annotations?.readOnlyHint !== true || annotations?.destructiveHint === true) return false
+        }
+      }
+      return !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
+    }
     return !workerOnly.has(name)
   }
   ctx.on('tools/execute', async function guardWorkerTools(exec, next) {
     const id = exec.agent?.id ?? exec.agent?.session?.id
+    const w = workerOf(id)
+    const callArgs = exec.arguments ?? exec.args
+    const isMcpCall = exec.name === 'mcp_call'
+    const targetName = isMcpCall && typeof callArgs?.name === 'string' ? callArgs.name.trim() : undefined
+    if (w && workerAccess(w) === 'read') {
+      // DSH ToolDispatchExecution supplies `arguments` and `definition` (keep `args`/`tool` fallback for unit mocks).
+      const isDirectMcp = typeof exec.name === 'string' && exec.name.startsWith('mcp__')
+      const annotations = targetName
+        ? safeToolAnnotations(targetName, exec.agent)
+        : (exec.definition?.annotations ?? exec.tool?.annotations
+          ?? (isDirectMcp ? safeToolAnnotations(exec.name, exec.agent) : undefined))
+      // Match connectors/gateway.js read-only contract: MCP tools must explicitly declare
+      // `readOnlyHint === true` (unannotated or empty annotations fail closed as mutating).
+      const mcpBlocked = (isMcpCall && !targetName)
+        || ((isMcpCall || isDirectMcp) && (annotations?.readOnlyHint !== true || annotations?.destructiveHint === true))
+      const mailAttachmentWrite = exec.name === 'mail_read' && Boolean(callArgs?.save_attachments)
+      if (isReadOnlyBlockedTool(exec.name)
+        || (targetName && isReadOnlyBlockedTool(targetName))
+        || mcpBlocked
+        || mailAttachmentWrite
+        || annotations?.readOnlyHint === false
+        || annotations?.destructiveHint === true) {
+        throw new Error(`Tool "${exec.name}" is blocked in read-only Worker mode.`)
+      }
+    }
+    if (w && (exec.name === 'working_directory' || targetName === 'working_directory')) {
+      throw new Error('Tool "working_directory" is not available in Worker sessions.')
+    }
     if (!allowed(id, exec.name, { executing: true })) throw new Error('This tool is not available in this session.')
-    if (owners.has(id) && workerOf(id).status !== 'running') throw new Error('Worker is not running.')
+    if (w && w.status !== 'running') throw new Error('Worker is not running.')
     return next()
   }, { prepend: true })
   ctx.on('agent/pre-step', async ({ agent, step, messages }, next) => {
@@ -445,15 +589,107 @@ export function install(rt) {
     })
   })
 
+  const checkIsFolder = dir => (typeof rt.isFolder === 'function'
+    ? rt.isFolder(dir)
+    : stat(dir).then(info => info.isDirectory(), () => false))
+  const canonicalizePath = dir => (typeof rt.real === 'function'
+    ? rt.real(dir)
+    : realpath(dir).catch(() => resolve(dir)))
+
+  async function authorizedRootsFor(bot, roomId) {
+    const room = roomId ? rt.roomOf?.(roomId) : undefined
+    const baseDir = rt.workDirOf?.({ botId: bot.id, roomId }) ?? rt.teamFolder?.()
+    const rawExtras = room?.workDir !== undefined
+      ? (room.extraDirs ?? [])
+      : (typeof rt.extraDirsOf === 'function'
+          ? (rt.extraDirsOf({ botId: bot.id, roomId }) ?? [])
+          : [...(bot.extraDirs ?? []), ...(room?.extraDirs ?? [])])
+    const rawRoots = room?.workDir !== undefined
+      ? [room.workDir, ...(room.extraDirs ?? [])]
+      : bot.private === true && bot.workDir !== undefined
+        ? [bot.workDir, ...(bot.extraDirs ?? [])]
+        : [baseDir, ...rawExtras]
+    const unique = [...new Set(rawRoots.filter(dir => typeof dir === 'string' && dir !== ''))]
+    return Promise.all(unique.map(dir => canonicalizePath(dir)))
+  }
+
+  async function resolveTaskWorkDir(bot, roomId, rawWorkDir, { requireExisting = false } = {}) {
+    const baseRaw = rt.workDirOf?.({ botId: bot.id, roomId }) ?? rt.teamFolder?.()
+    if (rawWorkDir === undefined) {
+      if (!requireExisting) {
+        if (typeof baseRaw === 'string' && baseRaw !== '' && typeof rt.real === 'function'
+          && (typeof rt.isFolder !== 'function' || await rt.isFolder(baseRaw))) {
+          const canonical = await rt.real(baseRaw)
+          return { workDir: canonical, authorizedRoots: await authorizedRootsFor(bot, roomId) }
+        }
+        return { workDir: baseRaw, authorizedRoots: [] }
+      }
+      if (typeof baseRaw !== 'string' || baseRaw === '') {
+        throw new Error('No working directory is configured for this task')
+      }
+      if (!await checkIsFolder(baseRaw)) throw new Error('Worker folder is unavailable')
+      const canonical = await canonicalizePath(baseRaw)
+      if (!await checkIsFolder(canonical)) throw new Error('Worker folder is unavailable')
+      if (typeof rt.guarded === 'function' && await rt.guarded(canonical)) {
+        throw new Error('Worker folder points to a protected data folder')
+      }
+      if (typeof rt.privateClash === 'function' && await rt.privateClash(canonical, roomId ? {} : { except: bot.id })) {
+        throw new Error('Worker folder overlaps a private Bot folder')
+      }
+      if (await isInsideManagedWorktreeRoot(rt, canonical, { bot, workerConfig: rt.state?.prefs?.workerConfig, bots: rt.state?.bots })) {
+        throw new Error('Worker folder cannot point inside a managed worktree root')
+      }
+      return { workDir: canonical, authorizedRoots: await authorizedRootsFor(bot, roomId) }
+    }
+
+    if (typeof rawWorkDir !== 'string' || rawWorkDir.includes('\0')) {
+      throw new Error('work_dir must be a valid folder path')
+    }
+    const cleaned = unquote(rawWorkDir)
+    if (cleaned === '') throw new Error('work_dir must be a non-empty folder path')
+    const expanded = expandHome(cleaned)
+    let resolved
+    if (isAbsolute(expanded)) {
+      resolved = resolve(expanded)
+    } else {
+      if (typeof baseRaw !== 'string' || baseRaw === '') {
+        throw new Error('Cannot resolve relative work_dir without a configured working directory')
+      }
+      resolved = resolve(baseRaw, expanded)
+    }
+    if (!await checkIsFolder(resolved)) {
+      throw new Error(`work_dir does not exist or is not a directory: ${cleaned}`)
+    }
+    const canonical = await canonicalizePath(resolved)
+    if (!await checkIsFolder(canonical)) {
+      throw new Error(`work_dir does not exist or is not a directory: ${cleaned}`)
+    }
+    const authorizedRoots = await authorizedRootsFor(bot, roomId)
+    if (authorizedRoots.length === 0 || !authorizedRoots.some(root => isWithinCanonical(canonical, root))) {
+      throw new Error('work_dir is outside the authorized folders for this Bot')
+    }
+    if (typeof rt.guarded === 'function' && await rt.guarded(canonical)) {
+      throw new Error('work_dir points to a protected data folder')
+    }
+    if (typeof rt.privateClash === 'function' && await rt.privateClash(canonical, roomId ? {} : { except: bot.id })) {
+      throw new Error('work_dir overlaps a private Bot folder')
+    }
+    if (await isInsideManagedWorktreeRoot(rt, canonical, { bot, workerConfig: rt.state?.prefs?.workerConfig, bots: rt.state?.bots })) {
+      throw new Error('work_dir cannot point inside a managed worktree root')
+    }
+    return { workDir: canonical, authorizedRoots }
+  }
+
   async function checkWorkerFolder(w) {
     const dir = w.workDir
     if (!dir) return
     if (!await rt.isFolder(dir)) throw new Error('Worker folder is unavailable')
-    if (dir === (rt.workDirOf(w) ?? rt.teamFolder())) return
-    // An accepted job keeps its directory, but not access to a replacement
-    // symlink or a folder that has since become private or protected.
-    const real = await rt.real(dir)
-    if (real !== dir || await rt.guarded(real) || await rt.privateClash(real, w.roomId ? {} : { except: w.botId })) {
+    // Always verify canonical identity (platform case-folded) and security bounds
+    // so a replacement symlink or a newly private/protected folder is caught.
+    const real = typeof rt.real === 'function' ? await rt.real(dir) : dir
+    if (!sameCanonicalPath(real, dir)
+      || (typeof rt.guarded === 'function' && await rt.guarded(real))
+      || (typeof rt.privateClash === 'function' && await rt.privateClash(real, w.roomId ? {} : { except: w.botId }))) {
       throw new Error('Worker folder is no longer available')
     }
   }
@@ -465,10 +701,13 @@ export function install(rt) {
     try {
       const bot = rt.botOf(w.botId)
       if (bot.workMode !== 'router') throw new Error('This Bot is no longer in Router mode')
+      // Defense-in-depth: refuse Tier C / unverified local CLIs before creating any session.
+      checkReadOnlySupport(workerAccess(w), w.model)
       const dir = w.workDir
       await checkWorkerFolder(w)
       const model = await rt.resolveModel(w.model, { cwd: dir })
       if (model !== w.model) throw new Error('The selected Worker model is not available')
+      checkReadOnlySupport(workerAccess(w), model)
       if (!current(w) || journal().get(w.id).status !== 'starting') return
       if (!w.sessionId) {
         const sid = await rt.createSession(`${bot.name}: ${w.title}`, { dir, bot: { ...bot, model }, agentPreset: w.agentPreset })
@@ -531,7 +770,11 @@ export function install(rt) {
         const jobs = journal().claimReady(launching, current)
         for (const job of jobs) {
           if (job.sessionId) owners.set(job.sessionId, job)
-          launching.set(job.runId, job.botId)
+          launching.set(job.runId, {
+            botId: job.botId,
+            lockKey: job.lockKey || (job.workDir ? lockKeyOf(job.workDir) : ''),
+            access: workerAccess(job),
+          })
           void launch(job)
             .catch(error => rt.warn('ds-bot: worker launch: %s', error.message))
             .finally(() => {
@@ -598,8 +841,11 @@ export function install(rt) {
       }
       if (!complete) continue
       if (!writable()) return
-      ledger.forget(w.id)
       for (const sid of sessions) owners.delete(sid)
+      // Preserve retired rows that still reference an uncleaned managed worktree
+      // so Bot/room deletion never loses track of live worktrees on disk.
+      if (w.worktree && w.worktree.status !== 'cleaned') continue
+      ledger.forget(w.id)
     }
   }
   async function reconcileWorkers() {
@@ -742,15 +988,46 @@ export function install(rt) {
     }
     return { worker_id: worker.id, ...briefOf(worker) }
   }
-  function makeBrief(bot, args, exec) {
+  function applyWorktreeToBrief(brief, wt) {
+    const input = wt.sourceDirty ? [...brief.input, SOURCE_DIRTY_NOTE] : brief.input
+    return {
+      ...brief,
+      workDir: wt.workDir,
+      baseWorkDir: brief.workDir,
+      lockKey: lockKeyOf(wt.path),
+      worktree: wt,
+      input,
+    }
+  }
+  async function prepareBrief(bot, args, exec, { preflightGit = false } = {}) {
     requireRouter(bot.id)
     if (!args.goal?.trim()) throw new Error('A Worker needs a goal')
+    const accessMode = normalizeAccess(args.access)
+    const worktreeMode = normalizeWorktreeMode(args.worktree)
+    if (accessMode === 'read' && worktreeMode === 'auto') {
+      throw new Error("worktree='auto' is not supported with access='read'; read-only Workers do not need an isolated write worktree")
+    }
+    const rawWorktreeRoot = normalizeWorktreeRootArg(args.worktree_root, worktreeMode)
     const route = workerRoute(bot, rt.state?.prefs?.workerConfig, args)
+    checkReadOnlySupport(accessMode, route.model)
     const roomId = roomIdOf(exec.agent.id)
     if (retiringOwner(bot.id, roomId)) throw new Error('Worker owner is being removed')
     if (roomId && !rt.roomOf(roomId)?.members.includes(bot.id)) throw new Error('Unknown group member')
     const delivery = args.delivery ?? (roomId ? 'direct' : 'synthesize')
     if (!['direct', 'synthesize', 'silent'].includes(delivery) || (roomId && delivery !== 'direct')) throw new Error('Choose a supported delivery mode')
+    const { workDir, authorizedRoots } = await resolveTaskWorkDir(bot, roomId, args.work_dir, { requireExisting: worktreeMode === 'auto' })
+    let worktreeRoot
+    if (worktreeMode === 'auto') {
+      const resolvedRoot = await resolveWorktreeRoot(rt, {
+        explicitRoot: rawWorktreeRoot,
+        bot,
+        roomId,
+        workerConfig: rt.state?.prefs?.workerConfig,
+        allowedDirs: authorizedRoots,
+      })
+      worktreeRoot = resolvedRoot.root
+      if (preflightGit) await verifyGitWorktreeSource(workDir)
+    }
     const events = exec.agent.session.snapshotEvents()
     const start = events.findLastIndex(e => e.type === 'turn/start')
     const parentTurn = events[start]?.data?.turn
@@ -759,44 +1036,148 @@ export function install(rt) {
     const input = [args.goal, args.context, args.deliverable].filter(Boolean)
     const attachments = args.include_attachments
       ? (last?.data?.content ?? []).filter(b => ['file', 'image'].includes(b.type) && b.attachment) : []
-    return {
-      botId: bot.id, roomId, ...route, answerOnly: args.answer_only === true,
+    const brief = {
+      id: `${WORKER_REF_PREFIX}${randomUUID()}`,
+      botId: bot.id, roomId, ...route, access: accessMode, answerOnly: args.answer_only === true,
       parentSessionId: exec.agent.id, parentTurn, delivery,
       imOrigin: rt.captureImOrigin?.(exec.agent.id, roomId),
       title: redact({ botId: bot.id, roomId }, args.title?.trim() || args.goal.trim()).split('\n')[0].slice(0, 120),
-      workDir: rt.workDirOf({ botId: bot.id, roomId }) ?? rt.teamFolder(), input, attachments,
+      workDir,
+      ...(workDir ? { lockKey: lockKeyOf(workDir) } : {}),
+      input, attachments,
     }
+    return { brief, worktreeMode, worktreeRoot }
   }
-  function startWorker(bot, args, exec, key) {
-    const { worker, created } = journal().accept(makeBrief(bot, args, exec), key)
-    if (created) {
+  async function startWorker(bot, args, exec, key) {
+    if (key) {
+      const existing = journal().byRequest?.(key)
+      if (existing) return { worker_id: existing.id, ...briefOf(existing) }
+    }
+    const plan = await prepareBrief(bot, args, exec)
+    let wt
+    try {
+      let brief = plan.brief
+      if (plan.worktreeMode === 'auto') {
+        wt = await createManagedWorktree({
+          sourceDir: brief.workDir,
+          worktreeRoot: plan.worktreeRoot,
+          botId: bot.id,
+          workerId: brief.id,
+        })
+        brief = applyWorktreeToBrief(brief, wt)
+      }
+      const { worker, created } = journal().accept(brief, key)
+      if (!created) {
+        if (wt) await rollbackManagedWorktree(wt)
+        return { worker_id: worker.id, ...briefOf(worker) }
+      }
       changed(worker)
       schedule()
       const room = worker.roomId && rt.roomOf(worker.roomId)
       if (room) rt.sayWorkerStarted?.(room, bot, worker)
+      return { worker_id: worker.id, ...briefOf(worker) }
+    } catch (error) {
+      if (wt) await rollbackManagedWorktree(wt)
+      throw error
     }
-    return { worker_id: worker.id, ...briefOf(worker) }
   }
   /** The user's own order, from the panel: any configured model, and a result card in the chat. */
-  function startUserWorker(botId, { goal, model, profile, effort }, key) {
+  function startUserWorker(botId, { goal, model, profile, effort, access: rawAccess, workDir: rawWorkDirOpt, work_dir, worktree: rawWorktree, worktreeRoot: rawWorktreeRootOpt, worktree_root } = {}, key) {
     const bot = rt.botOf(botId)
     if (!bot || retiringOwner(botId)) throw new Error('Unknown Bot')
     requireRouter(botId)
     if (typeof goal !== 'string' || !goal.trim()) throw new Error('A Worker needs a goal')
     // A configured model's ID may hold spaces, so only its two parts are required.
     if (model && !splitRef(model)?.model.trim()) throw new Error('Choose a Worker model or local agent')
+    const accessMode = normalizeAccess(rawAccess)
+    const worktreeMode = normalizeWorktreeMode(rawWorktree)
+    if (accessMode === 'read' && worktreeMode === 'auto') {
+      throw new Error("worktree='auto' is not supported with access='read'; read-only Workers do not need an isolated write worktree")
+    }
+    const rawWorkDir = rawWorkDirOpt !== undefined ? rawWorkDirOpt : work_dir
+    const rawWorktreeRoot = rawWorktreeRootOpt !== undefined ? rawWorktreeRootOpt : worktree_root
+    const explicitWorktreeRoot = normalizeWorktreeRootArg(rawWorktreeRoot, worktreeMode)
+    const route = workerRoute(model ? { ...bot, workerModel: model } : bot, rt.state?.prefs?.workerConfig, profile ? { profile, model, effort } : { effort })
+    checkReadOnlySupport(accessMode, route.model)
     const parentSessionId = rt.chatOf(botId)
-    const { worker, created } = journal().accept({
-      botId, ...workerRoute(model ? { ...bot, workerModel: model } : bot, rt.state?.prefs?.workerConfig, profile ? { profile, model, effort } : { effort }),
+    const baseBrief = {
+      id: `${WORKER_REF_PREFIX}${randomUUID()}`,
+      botId, ...route, access: accessMode,
       answerOnly: false, fromUser: true, delivery: 'direct', parentSessionId, parentTurn: lastTurnOf(parentSessionId),
       title: redact({ botId }, goal.trim()).split('\n')[0].slice(0, 120),
-      workDir: rt.workDirOf({ botId }) ?? rt.teamFolder(), input: [goal.trim()], attachments: [],
-    }, key)
-    if (created) {
-      changed(worker)
-      schedule()
+      input: [goal.trim()], attachments: [],
     }
-    return publicRow(worker)
+    if (rawWorkDir === undefined && worktreeMode === 'none') {
+      const baseRaw = rt.workDirOf({ botId }) ?? rt.teamFolder()
+      let workDir = baseRaw
+      if (typeof baseRaw === 'string' && baseRaw !== '') {
+        try { workDir = realpathSync.native(baseRaw) } catch { workDir = baseRaw }
+      }
+      const { worker, created } = journal().accept({
+        ...baseBrief,
+        workDir,
+        ...(workDir ? { lockKey: lockKeyOf(workDir) } : {}),
+      }, key)
+      if (created) {
+        changed(worker)
+        schedule()
+      }
+      return publicRow(worker)
+    }
+    if (key) {
+      const existing = journal().byRequest?.(key)
+      if (existing) return publicRow(existing)
+    }
+    return (async () => {
+      const { workDir } = await resolveTaskWorkDir(bot, undefined, rawWorkDir, { requireExisting: worktreeMode === 'auto' })
+      let wt
+      try {
+        let brief = { ...baseBrief, workDir, ...(workDir ? { lockKey: lockKeyOf(workDir) } : {}) }
+        if (worktreeMode === 'auto') {
+          const root = explicitWorktreeRoot !== undefined
+            ? (await validateWorktreeRoot(rt, explicitWorktreeRoot, { botId, fromAgent: false })).path
+            : (await resolveWorktreeRoot(rt, { bot, workerConfig: rt.state?.prefs?.workerConfig })).root
+          wt = await createManagedWorktree({
+            sourceDir: workDir,
+            worktreeRoot: root,
+            botId,
+            workerId: brief.id,
+          })
+          brief = applyWorktreeToBrief(brief, wt)
+        }
+        const { worker, created } = journal().accept(brief, key)
+        if (!created) {
+          if (wt) await rollbackManagedWorktree(wt)
+          return publicRow(worker)
+        }
+        changed(worker)
+        schedule()
+        return publicRow(worker)
+      } catch (error) {
+        if (wt) await rollbackManagedWorktree(wt)
+        throw error
+      }
+    })()
+  }
+  async function inspectWorkerWorktree(id) {
+    const w = rt.existingCoordDb?.()?.workers?.get(id)
+    if (!w || !w.worktree) throw new Error('Worker has no managed worktree')
+    return await inspectManagedWorktree(w.worktree)
+  }
+  async function cleanupWorkerWorktree(id, { force = false } = {}) {
+    const ledger = rt.existingCoordDb?.()?.workers
+    const w = ledger?.get(id)
+    if (!w || !w.worktree) throw new Error('Worker has no managed worktree')
+    if (activeWorker(w) || waitingWorker(w)) {
+      throw new Error('Cannot clean up a worktree while its Worker is active or waiting')
+    }
+    if (w.worktree.status === 'cleaned') {
+      return { cleaned: true, alreadyCleaned: true, removedPath: w.worktree.path, deletedBranch: null }
+    }
+    const result = await cleanupManagedWorktree(w.worktree, { force: force === true })
+    const updated = ledger.setWorktree(id, { ...w.worktree, status: 'cleaned', cleanedAt: Date.now() })
+    if (updated) changed(updated)
+    return result
   }
   function tool(name, description, parameters, run) {
     rt.teamTools.push(defineTool({
@@ -828,6 +1209,10 @@ export function install(rt) {
     context: { type: 'string', description: 'Only facts this task needs' },
     deliverable: { type: 'string', description: 'Expected result and how to verify it' },
     answer_only: { type: 'boolean', description: 'Only when the answer itself is the entire deliverable, never for commands or external changes.' },
+    access: { type: 'string', enum: ['read', 'write'], description: "Task access level: 'read' (read-only research/review; mutating tools blocked and unsupported local CLIs rejected) or 'write' (default). Immutable for the Worker's lifetime." },
+    work_dir: { type: 'string', description: 'Optional working folder for this task (absolute or relative to the Bot/group base folder). Must stay within authorized folders.' },
+    worktree: { type: 'string', enum: ['none', 'auto'], description: "Optional Git worktree isolation: 'none' (default, shared folder with read/write lock) or 'auto' (isolated Git worktree for write tasks; fails closed if not a Git repo or has no commits)." },
+    worktree_root: { type: 'string', description: "Optional parent folder for this task's isolated Git worktree (only valid with worktree='auto'; must stay within configured worktree roots or authorized folders and outside data/Git dirs)." },
     profile: { type: 'string', description: 'Named team Worker profile id. Omit for the default executor.' },
     delivery: { type: 'string', description: 'synthesize (default in a private chat: wake me to report the result), direct (default and required in groups; in a private chat only a result card appears and I am not woken), or silent (only surface questions and exceptions).' },
     model: { type: 'string', description: 'Only if explicitly requested: one configured model ref' },
@@ -839,17 +1224,61 @@ export function install(rt) {
       properties: {
         title: required('Task title'), goal: required('Independent objective'), context: { type: 'string' }, deliverable: { type: 'string' },
         profile: { type: 'string' }, include_attachments: { type: 'boolean' }, answer_only: { type: 'boolean' },
+        access: { type: 'string', enum: ['read', 'write'] },
+        work_dir: { type: 'string' },
+        worktree: { type: 'string', enum: ['none', 'auto'] },
+        worktree_root: { type: 'string' },
       },
     } },
-  }, (bot, args, exec, key) => {
+  }, async (bot, args, exec, key) => {
     checkBatchSize(args.tasks)
-    const { workers, created } = journal().acceptBatch(args.tasks.map(task => makeBrief(bot, task, exec)), key)
-    if (created) {
-      // New orders have no Session yet. Invalidate the roster once per batch.
-      changed(workers[0])
-      schedule()
+    if (key) {
+      const existing = journal().byRequest?.(key)
+      if (existing) {
+        const workers = journal().list(existing.botId).filter(w => w.batchId === existing.batchId).reverse()
+        return workers.map(w => ({
+          worker_id: w.id, title: w.title, status: w.status, revision: w.revision, access: workerAccess(w),
+          ...(w.worktree ? { worktree: publicWorktree(w.worktree) } : {}),
+        }))
+      }
     }
-    return workers.map(w => ({ worker_id: w.id, title: w.title, status: w.status, revision: w.revision }))
+    const plans = []
+    for (const task of args.tasks) {
+      plans.push(await prepareBrief(bot, task, exec, { preflightGit: true }))
+    }
+    const createdWorktrees = []
+    try {
+      const briefs = []
+      for (const plan of plans) {
+        if (plan.worktreeMode === 'auto') {
+          const wt = await createManagedWorktree({
+            sourceDir: plan.brief.workDir,
+            worktreeRoot: plan.worktreeRoot,
+            botId: bot.id,
+            workerId: plan.brief.id,
+          })
+          createdWorktrees.push(wt)
+          briefs.push(applyWorktreeToBrief(plan.brief, wt))
+        } else {
+          briefs.push(plan.brief)
+        }
+      }
+      const { workers, created } = journal().acceptBatch(briefs, key)
+      if (!created) {
+        await Promise.allSettled(createdWorktrees.map(wt => rollbackManagedWorktree(wt)))
+      } else {
+        // New orders have no Session yet. Invalidate the roster once per batch.
+        changed(workers[0])
+        schedule()
+      }
+      return workers.map(w => ({
+        worker_id: w.id, title: w.title, status: w.status, revision: w.revision, access: workerAccess(w),
+        ...(w.worktree ? { worktree: publicWorktree(w.worktree) } : {}),
+      }))
+    } catch (error) {
+      await Promise.allSettled(createdWorktrees.map(wt => rollbackManagedWorktree(wt)))
+      throw error
+    }
   })
   tool('worker_list', 'List pending and recent Workers in this conversation. Only fetch earlier pages when needed.', {
     before: { type: 'string', description: 'Use the last worker_id marked has_older to fetch earlier results.' },
@@ -857,20 +1286,21 @@ export function install(rt) {
     const roomId = roomIdOf(exec.agent.id)
     const before = args.before && access(bot.id, args.before, roomId)
     return journal().page(bot.id, roomId, before).map(w => ({
-      worker_id: w.id, title: w.title, status: w.status, revision: w.revision, ...(w.hasOlder ? { has_older: true } : {}),
+      worker_id: w.id, title: w.title, status: w.status, revision: w.revision, access: workerAccess(w), ...(w.hasOlder ? { has_older: true } : {}),
     }))
   })
   tool('worker_send', 'Revise a running task at its next safe boundary or continue a settled one.', {
     worker_id: workerId, message: required('Correction, answer or follow-up'),
     expected_revision: { type: 'integer', required: true, description: 'Revision from the question or latest Worker state. Never retry a stale answer against a newer revision.' },
   }, (bot, args, exec, key) => {
+    if (args.access !== undefined) throw new Error('Worker access mode is immutable; start a new Worker instead')
     const roomId = roomIdOf(exec.agent.id)
     return sendWorker(bot.id, args.worker_id, args.message, key, args.expected_revision, rt.captureImOrigin?.(exec.agent.id, roomId), roomId)
   })
   tool('worker_stop', 'Stop only the named Worker.', { worker_id: workerId }, (bot, args, exec) => stopWorker(bot.id, args.worker_id, roomIdOf(exec.agent.id)))
   tool('worker_inspect', 'Read the full result and host-observed tool outcomes on demand.', { worker_id: workerId }, (bot, args, exec) => {
     const w = access(bot.id, args.worker_id, roomIdOf(exec.agent.id))
-    return { ...briefOf(w), report: w.report }
+    return { ...briefOf(w), ...(w.workDir ? { workDir: w.workDir } : {}), ...(w.baseWorkDir ? { baseWorkDir: w.baseWorkDir } : {}), report: w.report }
   })
   tool('worker_report', 'Report the result to the Router, then end this turn. Never claim unchecked success.', {
     status: required('completed, partial, failed, blocked or needs_input'), summary: required('One concise factual result or specific question'),
@@ -894,7 +1324,11 @@ export function install(rt) {
     return publicRow(w)
   }
   function publicRow(w) {
-    const row = { ...briefOf(w), look: workerLook(w, rt.botOf(w.botId)), effort: w.effort, startedAt: w.startedAt, workDir: w.workDir }
+    const row = {
+      ...briefOf(w),
+      look: workerLook(w, rt.botOf(w.botId)), effort: w.effort, startedAt: w.startedAt, workDir: w.workDir,
+      ...(w.baseWorkDir ? { baseWorkDir: w.baseWorkDir } : {}),
+    }
     // A turn may only become hidden at turn/end, after the receipt landed.
     if (!w.roomId && w.report) {
       const sid = w.resultSessionId ?? w.parentSessionId
@@ -920,10 +1354,11 @@ export function install(rt) {
     if (w?.status === 'running') live.local(w, doing, keepWaiting, step && redact(w, step))
   }
   Object.assign(rt, {
-    workerWorkView, noteWorkerActivity,
+    workerWorkView, noteWorkerActivity, workerAccessOf,
     redactWorkerText: (sessionId, text) => redact(workerOf(sessionId), text),
     isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
     startUserWorker, stopWorker, stopRoomWorkers, sendWorker, retireWorkers, inspectWorker,
+    inspectWorkerWorktree, cleanupWorkerWorktree,
     publicWorkersOf, publicWorkerOf,
   })
 }

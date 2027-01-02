@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { sameImOrigin } from './im/origin.js'
 import { WORKER_REF_PREFIX } from '../shared/worker-source.js'
 import { WORKER_COLORS, pickWorkerColor, workerColor } from './worker-look.js'
+import { lockKeyOf, pathsOverlap } from './worker-worktree.js'
 
 const scope = `coalesce('room:' || json_extract(body, '$.roomId'), 'dm:' || bot_id)`
 const finished = `json_extract(body, '$.finishedAt')`
@@ -36,6 +37,14 @@ export const WORKER_SCHEMA = `
 
 export const activeWorker = w => ['queued', 'starting', 'running', 'stopping'].includes(w?.status)
 export const waitingWorker = w => w?.status === 'needs_input' || w?.status === 'blocked'
+
+const lockOf = w => w?.lockKey || (w?.workDir ? lockKeyOf(w.workDir) : '')
+const accessOf = w => (w?.access === 'read' ? 'read' : 'write')
+function lockConflicts(a, b) {
+  if (!a?.lockKey || !b?.lockKey) return false
+  if (a.access === 'read' && b.access === 'read') return false
+  return pathsOverlap(a.lockKey, b.lockKey)
+}
 
 function retainUnapplied(w) {
   if (w.edits?.length) w.unapplied = [...w.unapplied ?? [], ...w.edits]
@@ -103,8 +112,13 @@ export function workerJournal(db, transaction) {
     })
   }
   function accept(brief, key) {
+    if (brief.access !== undefined && brief.access !== 'read' && brief.access !== 'write') {
+      throw new Error("Choose a supported access mode ('read' or 'write')")
+    }
     return once(key, () => put({
-      ...brief, id: `${WORKER_REF_PREFIX}${randomUUID()}`, runId: randomUUID(), status: 'queued',
+      ...brief,
+      id: typeof brief.id === 'string' && brief.id !== '' ? brief.id : `${WORKER_REF_PREFIX}${randomUUID()}`,
+      runId: randomUUID(), status: 'queued',
       color: pickWorkerColor(latest(brief.botId).map(workerColor)),
       original: { input: brief.input, attachments: brief.attachments },
       createdAt: Date.now(), revision: 1, runCount: 1,
@@ -124,10 +138,35 @@ export function workerJournal(db, transaction) {
   // create/flush may still be in flight after its row was stopped or removed.
   function claimReady(launching, eligible) {
     return transaction(() => {
-      const busy = new Map(launching)
-      for (const row of db.prepare(`SELECT bot_id, run_id FROM worker_sessions
+      const busy = new Map()
+      const holders = []
+      const addHolder = (lockKey, access) => {
+        if (lockKey) holders.push({ lockKey, access: access === 'read' ? 'read' : 'write' })
+      }
+      if (launching && typeof launching[Symbol.iterator] === 'function') {
+        for (const entry of launching) {
+          if (!Array.isArray(entry) || entry.length < 2) continue
+          const [runId, value] = entry
+          if (typeof value === 'string') {
+            busy.set(runId, value)
+          } else if (value && typeof value === 'object' && typeof value.botId === 'string') {
+            busy.set(runId, value.botId)
+            addHolder(lockOf(value), accessOf(value))
+          }
+        }
+      }
+      for (const row of db.prepare(`SELECT bot_id, run_id, body FROM worker_sessions
         WHERE ${pending} AND status IN ('starting','running','stopping')`).all()) {
+        const w = read(row)
         busy.set(row.run_id, row.bot_id)
+        addHolder(lockOf(w), accessOf(w))
+      }
+      // Write workers paused on user/router input or approval keep holding their
+      // directory write lock so another worker cannot overwrite partial edits.
+      for (const row of db.prepare(`SELECT body FROM worker_sessions
+        WHERE ${pending} AND status IN ('needs_input','blocked')`).all()) {
+        const w = read(row)
+        if (accessOf(w) !== 'read') addHolder(lockOf(w), 'write')
       }
       const free = WORKER_LIMITS.team - busy.size
       if (free <= 0) return []
@@ -135,13 +174,30 @@ export function workerJournal(db, transaction) {
       const reserve = id => counts.set(id, (counts.get(id) ?? 0) + 1)
       for (const botId of busy.values()) reserve(botId)
       const ready = []
+      const blockedWriteKeys = []
       const queued = db.prepare(`SELECT id, bot_id FROM worker_sessions WHERE ${pending} AND status='queued'
         ORDER BY coalesce(json_extract(body, '$.queuedAt'), json_extract(body, '$.createdAt')), rowid`)
       for (const row of queued.iterate()) {
         if (counts.get(row.bot_id) >= WORKER_LIMITS.perBot) continue
         const w = get(row.id)
         if (!eligible(w)) continue
+        const key = lockOf(w)
+        const access = accessOf(w)
+        const candidate = { lockKey: key, access }
+        if (key) {
+          if (holders.some(holder => lockConflicts(holder, candidate))) {
+            if (access === 'write') blockedWriteKeys.push(key)
+            continue
+          }
+          // Anti-starvation: an older queued writer waiting on an overlapping path
+          // prevents newer overlapping readers/writers from jumping ahead of it.
+          if (blockedWriteKeys.some(writeKey => pathsOverlap(writeKey, key))) {
+            if (access === 'write') blockedWriteKeys.push(key)
+            continue
+          }
+        }
         reserve(row.bot_id)
+        addHolder(key, access)
         ready.push(w)
         if (ready.length === free) break
       }
@@ -150,6 +206,9 @@ export function workerJournal(db, transaction) {
   }
   function advance(w) {
     const { edits, report, candidate, startedAt, finishedAt, resultTurn, resultSessionId, restoreBrief, ...current } = w
+    if (current.worktree?.status === 'retained') {
+      current.worktree = { ...current.worktree, status: 'active' }
+    }
     // A follow-up on settled private work is a new round that the Router has
     // acknowledged in chat, so its result must come back as a reply. Work the
     // user started has no such turn and keeps its result card.
@@ -195,6 +254,10 @@ export function workerJournal(db, transaction) {
     return transaction(() => {
       const w = get(worker.id)
       if (!w || w.botId !== worker.botId || w.runId !== worker.runId || !expected.includes(w.status)) return undefined
+      // Access mode is immutable for a Worker's entire lifetime (never escalate read -> write).
+      if (Object.hasOwn(patch, 'access') && patch.access !== w.access) {
+        throw new Error('Worker access mode is immutable')
+      }
       return put({ ...w, ...patch })
     })
   }
@@ -218,6 +281,10 @@ export function workerJournal(db, transaction) {
         if (w.runCount === 1) w.restoreBrief = true
       } else delete w.restoreBrief
       w.status = report.status
+      // Never delete a managed worktree on termination; retain it for inspection or explicit cleanup.
+      if (!activeWorker(w) && !waitingWorker(w) && w.worktree?.status === 'active') {
+        w.worktree = { ...w.worktree, status: 'retained' }
+      }
       if (anchor) {
         w.resultTurn = anchor.turn
         w.resultSessionId = anchor.sessionId
@@ -263,8 +330,26 @@ export function workerJournal(db, transaction) {
       if (w.status === 'retired') return w
       db.prepare('DELETE FROM worker_room_receipts WHERE worker_id=?').run(w.id)
       db.prepare('DELETE FROM worker_actions WHERE worker_id=?').run(w.id)
-      const { id, botId, roomId, sessionId, previousSessions, model, workDir } = w
-      return put({ id, botId, roomId, sessionId, previousSessions, model, workDir, status: 'retired', runId: randomUUID() })
+      const { id, botId, roomId, sessionId, previousSessions, model, workDir, baseWorkDir, lockKey, access, worktree } = w
+      const nextWorktree = worktree?.status === 'active' ? { ...worktree, status: 'retained' } : worktree
+      return put({
+        id, botId, roomId, sessionId, previousSessions, model, workDir,
+        ...(baseWorkDir !== undefined ? { baseWorkDir } : {}),
+        ...(lockKey !== undefined ? { lockKey } : {}),
+        ...(access !== undefined ? { access } : {}),
+        ...(nextWorktree !== undefined ? { worktree: nextWorktree } : {}),
+        status: 'retired', runId: randomUUID(),
+      })
+    })
+  }
+  function setWorktree(id, worktree) {
+    return transaction(() => {
+      const w = get(id)
+      if (!w) return undefined
+      const next = { ...w }
+      if (worktree === undefined || worktree === null) delete next.worktree
+      else next.worktree = worktree
+      return put(next)
     })
   }
   function forget(id) {
@@ -291,6 +376,6 @@ export function workerJournal(db, transaction) {
   const parkRoomIm = runId => db.prepare(`UPDATE worker_room_receipts SET body=json_set(body, '$.imRetry', 1)
     WHERE run_id=?`).run(runId)
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
-  return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, retire, forget,
+  return { get, list, byRequest, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, retire, setWorktree, forget,
     pendingRooms, nextRoom, stageRoomIm, stageDirectIm, pendingRoomIm, parkRoomIm, ackRoom }
 }

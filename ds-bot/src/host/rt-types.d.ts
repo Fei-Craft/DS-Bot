@@ -366,6 +366,8 @@ export interface HostRuntime {
   cleanRoomPermission: any
   /** @owner src/host/im/index.js */
   cleanRoomReportOrigin: any
+  /** @owner src/host/worker-sessions.js */
+  cleanupWorkerWorktree: any
   /** @owner src/host/folders.js */
   cleanWorkDir: any
   /** @owner src/host/turns.js */
@@ -952,6 +954,8 @@ export interface HostRuntime {
   inspectSession: any
   /** @owner src/host/worker-sessions.js */
   inspectWorker: any
+  /** @owner src/host/worker-sessions.js */
+  inspectWorkerWorktree: any
   /** @owner index.js */
   installed: any
   /** @owner index.js */
@@ -1162,6 +1166,8 @@ export interface HostRuntime {
   localAgentNote: any
   /** @owner src/host/local-agents/index.js */
   localAgentOf: any
+  /** @owner src/host/local-agents/index.js */
+  localAgentReadOnlyTier: any
   /** @owner src/host/local-agents/index.js */
   localAgentRoutes: any
   /** @owner src/host/local-agents/index.js */
@@ -2232,6 +2238,8 @@ export interface HostRuntime {
   workDirOf: any
   /** @owner src/host/initiative.js */
   workedSince: any
+  /** @owner src/host/worker-sessions.js */
+  workerAccessOf: any
   /** @owner src/host/store.js */
   workerOwners: any
   /** @owner src/host/worker-sessions.js */

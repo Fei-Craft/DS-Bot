@@ -34,6 +34,7 @@ import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
 import { changeWorkerConfig, normalizeWorkerConfig } from './worker-routing.js'
+import { validateWorktreeRoot } from './worker-worktree.js'
 import { resolvedViewsRoutes } from './resolved-views.js'
 import { LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS, install as installLiveVersions } from './live-versions.js'
 import { initiativeRoutes } from './initiative.js'
@@ -1047,6 +1048,13 @@ export function install(rt) {
         return rt.stopWorker(body.botId, body.workerId, body.roomId, body.revision)
       },
     },
+    'worker-worktree-cleanup': {
+      handler: async ({ body }) => {
+        await rt.load()
+        if (typeof body.workerId !== 'string' || body.workerId.trim() === '') throw invalid('Worker id is required')
+        return await rt.cleanupWorkerWorktree(body.workerId.trim(), { force: body.force === true })
+      },
+    },
   })
   registerChannelRoutes('mcp-calls', mcpCallsRoutes(rt))
   registerChannelRoutes('sidebar', {
@@ -1148,6 +1156,26 @@ export function install(rt) {
       approvalModel = ref ? await rt.resolveModel(ref) : undefined
     }
     const hasWorkerUpdate = body.workerConfig !== undefined || body.workerChange !== undefined
+    let validatedWorktreeRoot
+    if (hasWorkerUpdate) {
+      let preview
+      try {
+        preview = body.workerChange !== undefined
+          ? changeWorkerConfig(state.prefs.workerConfig, body.workerChange)
+          : normalizeWorkerConfig(body.workerConfig)
+      } catch (error) {
+        throw invalid(error.message)
+      }
+      const shouldValidateRoot = preview?.worktreeRoot !== undefined
+        && (body.workerChange === undefined || body.workerChange.worktreeRoot !== undefined)
+      if (shouldValidateRoot) {
+        try {
+          validatedWorktreeRoot = (await validateWorktreeRoot(rt, preview.worktreeRoot, { fromAgent: false })).path
+        } catch (error) {
+          throw invalid(error.message)
+        }
+      }
+    }
     let secretChanges
     let addedWorkerRefs = []
     if (!hasWorkerUpdate) {
@@ -1165,7 +1193,7 @@ export function install(rt) {
       // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
       await rt.save()
     } else {
-      const saved = await saveTransactionalPrefs(() => applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests))
+      const saved = await saveTransactionalPrefs(() => applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests, validatedWorktreeRoot))
       secretChanges = saved.secretChanges
       addedWorkerRefs = saved.addedWorkerRefs
       if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
@@ -1265,7 +1293,7 @@ export function install(rt) {
   }
   modelRequests.defaultBotPreset = 0
 
-  function applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests) {
+  function applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests, validatedWorktreeRoot) {
     if (body.theme !== undefined) {
       if (typeof body.theme !== 'string' || !/^[a-z][\w-]{0,31}$/.test(body.theme)) throw invalid('Unknown theme')
       state.prefs.theme = body.theme
@@ -1455,9 +1483,15 @@ export function install(rt) {
     }
     if (body.workerConfig !== undefined || body.workerChange !== undefined) {
       try {
-        const config = body.workerChange !== undefined
-          ? changeWorkerConfig(state.prefs.workerConfig, body.workerChange)
-          : normalizeWorkerConfig(body.workerConfig)
+        const workerChange = body.workerChange !== undefined && validatedWorktreeRoot !== undefined
+          ? { ...body.workerChange, worktreeRoot: validatedWorktreeRoot }
+          : body.workerChange
+        const workerConfig = body.workerConfig !== undefined && validatedWorktreeRoot !== undefined
+          ? { ...body.workerConfig, worktreeRoot: validatedWorktreeRoot }
+          : body.workerConfig
+        const config = workerChange !== undefined
+          ? changeWorkerConfig(state.prefs.workerConfig, workerChange)
+          : normalizeWorkerConfig(workerConfig)
         if (config) state.prefs.workerConfig = config
         else delete state.prefs.workerConfig
       } catch (error) {
