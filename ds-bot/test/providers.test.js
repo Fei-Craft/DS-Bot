@@ -232,6 +232,104 @@ test('provider tools refuse inherited and shared keys, URL credentials, plaintex
   assert.deepEqual(writes, [])
 })
 
+test('provider tools enforce user turn origin, global prefs assignments, catalog metadata, pre-validation, env overrides, and private LAN key rotation', async () => {
+  const { rt, writes } = dsh({
+    user: { providers: { lan: { api: 'openai-completions', baseURL: 'http://192.168.1.5:8000/v1', apiKeyEnv: 'LAN_API_KEY', models: [{ id: 'local-1' }] } } },
+    base: { providers: { corp: { api: 'openai-completions', baseURL: 'https://corp.example/v1', apiKeyEnv: 'CORP_API_KEY', models: [{ id: 'corp-1', name: 'Corp One', contextWindow: 64000, compat: { supportsStore: false } }] } } },
+    keys: { LAN_API_KEY: 'lan-key', CORP_API_KEY: 'corp-key' },
+  })
+  const { call, ref, refs } = adminTools(rt)
+
+  // 1. Turn origin gating: peer requests, scheduled tasks, duty turns, and non-user turns are rejected.
+  rt.live = new Map([['chat', { turn: 1, userInput: false, info: { role: 'request', audience: 'bot' } }]])
+  rt.isHiddenBotWorkTurn = (_botId, info) => info?.role === 'request'
+  rt.userSaidIn = id => rt.live.get(id)?.userInput === true
+  assert.match(await call('gateway', 'list'), /Only a Main/)
+  assert.match(await call('provider_key', 'clear', { provider: 'lan' }), /Only a Main/)
+
+  rt.live.set('chat', { turn: 2, userInput: false, info: { role: 'schedule' } })
+  assert.match(await call('gateway', 'remove', { provider: 'lan' }), /Only a Main/)
+
+  // User secret-card completion turn (role: 'secret' in DM) is allowed, while room-scoped secret turns stay blocked.
+  rt.live.set('chat', { turn: 2, userInput: false, info: { role: 'secret' } })
+  assert.equal(JSON.parse(await call('gateway', 'list')).providers.some(p => p.id === 'lan'), true)
+  rt.live.set('chat', { turn: 2, userInput: false, info: { role: 'secret', roomId: 'r1' } })
+  assert.match(await call('gateway', 'list'), /Only a Main/)
+
+  rt.live.set('chat', { turn: 3, userInput: true })
+  rt.forDuty = () => true
+  assert.match(await call('gateway', 'list'), /Only a Main/)
+  rt.forDuty = () => false
+  assert.equal(JSON.parse(await call('gateway', 'list')).providers.some(p => p.id === 'lan'), true)
+
+  // 2. Global prefs model assignments (defaultBotModel, auxiliaryModel, memoryReviewModel, approvalModel) & active workers block removal/clear.
+  for (const field of ['defaultBotModel', 'auxiliaryModel', 'memoryReviewModel', 'approvalModel']) {
+    rt.state.prefs = { [field]: 'lan/local-1' }
+    assert.match(await call('gateway', 'remove', { provider: 'lan' }), /still assigned/, field)
+    assert.match(await call('provider_key', 'clear', { provider: 'lan' }), /still assigned/, field)
+  }
+  rt.state.prefs = {}
+  rt.workerOwners = new Map([['w1', { model: 'lan/local-1' }]])
+  assert.match(await call('provider_key', 'clear', { provider: 'lan' }), /still assigned/, 'active worker')
+  rt.workerOwners.clear()
+
+  // 3. Private LAN HTTP endpoint configured in Settings allows key rotation via manage_provider_key set.
+  const lanCard = JSON.parse(await call('provider_key', 'set', { provider: 'lan' })).request_secret
+  assert.equal(lanCard.purpose, 'Provider key: set lan at http://192.168.1.5:8000/v1')
+
+  // 4. launchEnvironment DEEPSEEK_BASE_URL override is reflected in the secure card target.
+  const prevGet = rt.ctx.get
+  rt.ctx.get = name => name === 'launchEnvironment'
+    ? new Map([['DEEPSEEK_BASE_URL', { value: 'https://proxy.example/v1' }]])
+    : prevGet(name)
+  const dsCard = JSON.parse(await call('provider_key', 'set', { provider: 'deepseek-official' })).request_secret
+  assert.equal(dsCard.purpose, 'Provider key: set deepseek-official at https://proxy.example/v1')
+  rt.ctx.get = prevGet
+
+  // 5. Pre-validation rejects malformed ROUTE_ID, hidden catalog IDs, and duplicate models BEFORE consuming secret_ref.
+  const beforeWrites = writes.length
+  assert.match(await call('gateway', 'add', { provider: 'relay-', base_url: 'https://example.test/v1', models: ['a'], secret_ref: ref }), /unused lowercase/)
+  assert.match(await call('gateway', 'add', { provider: 'relay--1', base_url: 'https://example.test/v1', models: ['a'], secret_ref: ref }), /unused lowercase/)
+  assert.match(await call('gateway', 'add', { provider: 'openai-codex', base_url: 'https://example.test/v1', models: ['a'], secret_ref: ref }), /unused lowercase/)
+  assert.match(await call('gateway', 'add', { provider: 'good-relay', base_url: 'https://example.test/v1', models: ['a', 'a'], secret_ref: ref }), /unique model IDs/)
+  assert.equal(refs.size, 1, 'one-time secret_ref must not be consumed on pre-validation failure')
+  assert.equal(writes.length, beforeWrites)
+
+  // 6. OAuth-only catalog provider is omitted from list and rejected on add.
+  const prevListConfigurable = rt.ctx.llm.listConfigurableProviders
+  rt.ctx.llm.listConfigurableProviders = () => [
+    ...prevListConfigurable(),
+    { provider: 'github-copilot', displayName: 'GitHub Copilot', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'github-copilot'], declared: false, nativeAuth: { oauth: true, env: [] } },
+  ]
+  assert.equal(JSON.parse(await call('gateway', 'list')).addable.some(p => p.id === 'github-copilot'), false)
+  assert.match(await call('gateway', 'add', { provider: 'github-copilot', with_key: true }), /addable API provider/)
+  rt.ctx.llm.listConfigurableProviders = prevListConfigurable
+
+  // 7. Catalog rename returns a clear unsupported message instead of generic failure.
+  assert.match(await call('gateway', 'rename', { provider: 'deepseek-official', name: 'Renamed' }), /cannot be renamed/)
+
+  // 8. manage_models preserves installed catalog metadata and inherited metadata (even when user.models is []).
+  assert.equal(JSON.parse(await call('gateway', 'add', { provider: 'anthropic' })).added, 'anthropic')
+  assert.deepEqual(JSON.parse(await call('models', 'add', { provider: 'anthropic', models: ['claude-c'] })).models, ['claude-a', 'claude-b', 'claude-c'])
+  const anthropicDetail = await rt.providerDetail('anthropic')
+  assert.equal(anthropicDetail.models.user[0].contextWindow, 200000)
+  assert.deepEqual(anthropicDetail.models.user[0].input, ['text', 'image'])
+  assert.equal(anthropicDetail.models.user[0].ref, undefined)
+
+  // Inherited metadata preserved when user.models is empty array.
+  const origDetail = rt.providerDetail
+  rt.providerDetail = async p => {
+    const d = await origDetail(p)
+    if (p === 'corp') d.models.user = []
+    return d
+  }
+  assert.deepEqual(JSON.parse(await call('models', 'add', { provider: 'corp', models: ['corp-2'] })).models, ['corp-1', 'corp-2'])
+  rt.providerDetail = origDetail
+  const corpDetail = await rt.providerDetail('corp')
+  assert.equal(corpDetail.models.user[0].contextWindow, 64000)
+  assert.deepEqual(corpDetail.models.user[0].compat, { supportsStore: false })
+})
+
 test('models of a provider whose API key is set nowhere need the key', async () => {
   const user = { providers: { moonshotai: { apiKeyEnv: 'MOONSHOTAI_API_KEY' }, bedrock: {} } }
   const catalog = { moonshotai: ['kimi-k3'], bedrock: ['nova'] }

@@ -45,7 +45,7 @@ import {
 export { PROTOCOLS, maxTokensFitsWindow, sanitizeMaxTokens } from './provider-schema.js'
 const PI_AI = 'llm-pi-ai'
 const DEEPSEEK = 'llm-deepseek'
-const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
+export const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 // The protocols whose model-listing the pi-ai adapter can read. A route on any other
 // protocol has no refresh entry: the adapter would answer DISCOVERY_UNSUPPORTED.
 const LISTABLE_PROTOCOLS = new Set([...PROTOCOLS, 'google-generative-ai'])
@@ -54,7 +54,7 @@ const DEEPSEEK_ENDPOINT = 'https://api.deepseek.com/anthropic'
 // What an empty capacity field is worth on each adapter family, shown beside the field.
 export const PI_AI_DEFAULTS = { contextWindow: 128000, maxTokens: 16384, input: ['text'] }
 export const DEEPSEEK_DEFAULTS = { contextWindow: 128000, maxTokens: 16384, input: ['text'] }
-const MAX_MODELS = 500
+export const MAX_MODELS = 500
 // pi-ai guesses compatibility from the endpoint hostname and treats any unrecognized
 // gateway as OpenAI's own server (sending the `developer` role, `store: false`, and
 // `max_completion_tokens`). Every OpenAI-compatible server accepts `system` and
@@ -106,7 +106,7 @@ function isLocalIpv6(host) {
   return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80
 }
 
-const isLocalEndpoint = (baseURL) => {
+export const isLocalEndpoint = (baseURL) => {
   if (typeof baseURL !== 'string') return false
   let url
   try { url = new URL(baseURL) } catch { return false }

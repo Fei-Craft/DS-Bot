@@ -216,6 +216,7 @@ test('a Main Bot provider key card binds the one-time handle to the displayed ga
   t.after(bench.stop)
   await bench.view()
   const { rt, tool } = bench
+  rt.live.set(rt.chatOf('m1'), { turn: 1, userInput: true })
   let endpoint = 'https://gateway.example/v1'
   rt.providerDetail = async id => ({ id, key: { writable: true, ref: 'RELAY_API_KEY' }, baseURL: { value: endpoint } })
   rt.keyRefs = () => new Map([['relay', 'RELAY_API_KEY']])
