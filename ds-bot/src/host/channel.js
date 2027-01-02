@@ -551,6 +551,10 @@ export function install(rt) {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
       const workers = rt.publicWorkersOf?.(bot.id)
+      const ref = bot.model ?? bot.appliedModel
+      const engine = rt.localAgentBadge?.(ref)
+      const rawEngineName = engine === undefined ? undefined : (rt.localAgentDisplayName ? rt.localAgentDisplayName(ref) : rt.engineNameOf?.(ref))
+      const engineName = rawEngineName && rawEngineName !== engine ? rawEngineName : undefined
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),
@@ -560,7 +564,8 @@ export function install(rt) {
         // The return the Bot set, and where it is with what it takes care of (initiative.js).
         ...rt.initiativeView?.(state.bots[bot.id]),
         // `engine` is the Bot's local-agent route, present only on abots.
-        ...(rt.localAgentBadge?.(bot.model ?? bot.appliedModel) !== undefined ? { engine: rt.localAgentBadge(bot.model ?? bot.appliedModel) } : {}),
+        ...(engine !== undefined ? { engine } : {}),
+        ...(engineName !== undefined ? { engineName } : {}),
         ...botTailOf(bot.id),
       }
     }),
