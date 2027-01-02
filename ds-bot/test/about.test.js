@@ -481,3 +481,29 @@ test('Official notices toggle and Announcements row wire to roster.announcements
   assert.equal(envToggle?.props?.on, false)
   assert.equal(envToggle?.props?.disabled, true)
 })
+
+test('ownAppRow surfaces structured failure reasons for check, download, and rollback phases', () => {
+  const cases = [
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'rate-limit' }, 'Could not check for updates: GitHub rate limit reached. Try again later.'],
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'proxy' }, 'Could not check for updates: proxy connection failed. Check your proxy settings.'],
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'timeout' }, 'Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.'],
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'network' }, 'Could not check for updates: could not reach GitHub. Check your network or proxy settings.'],
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'http' }, 'Could not check for updates: GitHub returned an error. Try again later.'],
+    [{ phase: 'failed', failedStage: 'check', errorKind: 'unknown-future-kind' }, 'Could not check for updates.'],
+    [{ phase: 'failed', failedStage: 'download' }, 'Could not download the update.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'verify' }, 'Could not verify the downloaded update.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'proxy' }, 'Could not download the update: proxy connection failed. Check your proxy settings.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'timeout' }, 'Could not download the update: connection timed out. Check your network or proxy settings.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'network' }, 'Could not download the update: could not reach GitHub. Check your network or proxy settings.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'rate-limit' }, 'Could not download the update: GitHub rate limit reached. Try again later.'],
+    [{ phase: 'failed', failedStage: 'download', errorKind: 'http' }, 'Could not download the update: GitHub returned an error. Try again later.'],
+    [{ phase: 'failed', action: 'rollback', version: '0.4.14', errorKind: 'network' }, 'Could not roll back to 0.4.14: Could not reach GitHub. Check your network or proxy settings.'],
+    [{ phase: 'failed', action: 'rollback', version: '0.4.14', errorKind: 'verify' }, 'Could not roll back to 0.4.14: Package verification failed.'],
+    [{ phase: 'failed', action: 'rollback', errorKind: 'timeout' }, 'Could not roll back: Connection to GitHub timed out. Check your network or proxy settings.'],
+  ]
+  for (const [ownApp, expectedHint] of cases) {
+    const row = ownAppRow(ownApp)
+    assert.equal(row?.hint, expectedHint)
+    assert.equal(row?.button, 'check')
+  }
+})

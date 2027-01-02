@@ -291,7 +291,7 @@ test('closing the dialog while Grok CLI starts to install ends it', async (t) =>
   const x = { id: 'x', name: 'X', category: 'search', about: '', auth: { kind: 'cli' }, mode: 'cli', cli: { command: '/nowhere/grok', installed: false }, state: 'off', offFor: [], tools: 0 }
   await connectors(ui, x, { connectorConnect: (id, body) => { calls.push(['connect', body.install]); return new Promise(() => {}) }, connectorCancel: (id) => { calls.push(['cancel', id]); return Promise.resolve() } })
   await ui.click('Connect X')
-  await ui.click('Install Grok CLI')
+  await ui.click('Install Grok Build')
   await ui.click('Close')
   assert.deepEqual(calls, [['connect', true], ['cancel', 'x']])
 })

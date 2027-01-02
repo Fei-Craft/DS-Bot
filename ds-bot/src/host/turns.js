@@ -2999,6 +2999,16 @@ export function install(rt) {
   // DSH tool/call events: mirror them onto the live turn so the group clock, work
   // grace, tool count and status views see what the CLI is doing.
   const noteLocalAgentEvent = (id, event) => {
+    if (rt.workerOwners?.has(id)) {
+      if (event?.type === 'idle' || event?.type === 'thought') rt.noteWorkerActivity?.(id, undefined, event.type === 'thought')
+      else if ((event?.type === 'activity' || event?.type === 'status') && event.team !== true) {
+        const text = String(event.text ?? '').replace(/^\s*▸\s*/, '').trim()
+        const shown = event.team !== false && localTeamCall(text) ? '' : rt.redactWorkerText?.(id, text) ?? text
+        const doing = localActivityOf(shown)
+        if (doing !== undefined) rt.noteWorkerActivity?.(id, event.waiting === true ? { ...doing, waiting: true } : doing, false, event.type === 'activity' ? text : undefined)
+      }
+      return
+    }
     const entry = live.get(id)
     if (entry?.turn === undefined || event === undefined) return
     entry.local = true
@@ -3355,16 +3365,18 @@ export function install(rt) {
     return merged
   }
 
-  const doingOf = (entry, groupSessionId) => {
+  // `redact` is a Worker's own scope. Secrets go before a cut could leave half of one.
+  const doingOf = (entry, groupSessionId, redact) => {
     const call = [...(entry.calls?.values() ?? [])].at(-1)
-    const sanitize = value => rt.redactGroupVault?.(groupSessionId, value) ?? value
+    const sanitize = redact === undefined ? value => rt.redactGroupVault?.(groupSessionId, value) ?? value
+      : value => (typeof value === 'string' ? redact(value) : value)
     if (call === undefined) {
       if (entry.localDoing === undefined) return {}
       const { since, ...local } = entry.localDoing
-      return { ...sanitize(local), ...(Number.isFinite(since) ? { toolSince: since } : {}) }
+      return { ...(redact === undefined ? sanitize(local) : { ...local, note: sanitize(local.note) }), ...(Number.isFinite(since) ? { toolSince: since } : {}) }
     }
     const toolSince = Number.isFinite(call.since) ? { toolSince: call.since } : {}
-    if (groupSessionId !== undefined && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name, ...toolSince }
+    if ((groupSessionId !== undefined || redact !== undefined) && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name, ...toolSince }
     const said = sanitize(entry.step)?.replace(/\s+/g, ' ').trim().slice(0, 160)
     let args
     try { args = JSON.parse(call.args || '{}') } catch { args = {} }
@@ -3562,7 +3574,9 @@ export function install(rt) {
       || (typeof code === 'string' && code.startsWith('LOCAL_AGENT_'))
     if (isLocal) {
       if (resolvedProvider === undefined || typeof rt.localAgentFaultScope !== 'function') return null
+      const taskWorkDir = sessionId !== undefined ? rt.taskBySession?.(sessionId)?.task?.workDir : undefined
       const cwd = session?.header?.cwd
+        ?? taskWorkDir
         ?? (typeof rt.workDirOf === 'function' ? (rt.workDirOf({ botId: bot?.id, roomId }) ?? rt.teamFolder?.()) : undefined)
       return rt.localAgentFaultScope(sessionId, resolvedProvider, { cwd, code, ...options }) ?? null
     }
@@ -3581,6 +3595,55 @@ export function install(rt) {
   const conversationFaultScope = (bot, sessionId, roomId, code, fallbackProvider) => {
     const provider = splitRef(bot?.appliedModel ?? bot?.model)?.provider ?? fallbackProvider
     return faultScopeOf(bot, sessionId, undefined, roomId, provider, code)
+  }
+  const workspaceFaultsMap = (bot) => (
+    bot?.workspaceFaults != null && typeof bot.workspaceFaults === 'object' && !Array.isArray(bot.workspaceFaults)
+      ? bot.workspaceFaults
+      : undefined
+  )
+  const recordWorkspaceFault = (bot, scope, entry, order) => {
+    if (!isWorkspaceFaultScope(scope)) return
+    const map = workspaceFaultsMap(bot) ?? (bot.workspaceFaults = {})
+    map[scope] = entry
+    blockedOrder.set(entry, { order, scope })
+  }
+  const dropWorkspaceFault = (bot, scope) => {
+    const map = workspaceFaultsMap(bot)
+    if (map === undefined || !Object.hasOwn(map, scope)) return false
+    const entry = map[scope]
+    delete map[scope]
+    if (entry != null) blockedOrder.delete(entry)
+    if (Object.keys(map).length === 0) delete bot.workspaceFaults
+    return true
+  }
+  const latestWorkspaceFault = (bot) => {
+    const map = workspaceFaultsMap(bot)
+    if (map === undefined) return undefined
+    let best
+    let bestOrder = -1
+    let bestAt = -1
+    for (const [scope, entry] of Object.entries(map)) {
+      if (!isWorkspaceFaultScope(scope) || entry == null || typeof entry !== 'object') continue
+      const meta = blockedOrder.get(entry)
+      const order = meta?.order ?? -1
+      const at = typeof entry.at === 'number' && Number.isFinite(entry.at) ? entry.at : 0
+      if (best === undefined || order > bestOrder || (order === bestOrder && at > bestAt)) {
+        best = { scope, entry }
+        bestOrder = order
+        bestAt = at
+      }
+    }
+    return best
+  }
+  const workspaceFaulted = (bot, sessionId, roomId) => {
+    const map = workspaceFaultsMap(bot)
+    if (map === undefined) return false
+    for (const [wsScope, entry] of Object.entries(map)) {
+      if (!isWorkspaceFaultScope(wsScope) || entry == null || typeof entry !== 'object') continue
+      if (entry.roomId === roomId && (roomId !== undefined || entry.sessionId === sessionId)) return true
+      if (conversationFaultScope(bot, sessionId, roomId, entry.code, entry.provider) === wsScope) return true
+    }
+    return false
   }
   const blockBot = (id, session, failure) => {
     const bot = rt.botOf(rt.selfOf(id))
@@ -3606,7 +3669,7 @@ export function install(rt) {
     if (!incomingBlocking && existingBlocking) return false
     const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel ?? bot.model)?.provider
     const scope = faultScopeOf(bot, id, session, roomId, provider, failure.code, { recordFault: true })
-    if (existingBlocking && !isWorkspaceFaultScope(blockedFaultScope(bot)) && isWorkspaceFaultScope(scope)) return false
+    const order = ++faultOrder
     const blocked = {
       code: failure.code,
       ...(failure.status === undefined ? {} : { status: failure.status }),
@@ -3616,8 +3679,15 @@ export function install(rt) {
       ...(roomId === undefined ? {} : { roomId }),
       at: Date.now(),
     }
+    if (incomingBlocking && isWorkspaceFaultScope(scope)) {
+      recordWorkspaceFault(bot, scope, blocked, order)
+    }
+    if (existingBlocking && !isWorkspaceFaultScope(blockedFaultScope(bot)) && isWorkspaceFaultScope(scope)) {
+      void rt.save().catch(() => {})
+      return false
+    }
     bot.blocked = blocked
-    blockedOrder.set(blocked, { order: ++faultOrder, scope })
+    blockedOrder.set(blocked, { order, scope })
     void rt.save().catch(() => {})
     void rt.eventsOnSessionSignal?.({
       type: 'blocked',
@@ -3632,29 +3702,50 @@ export function install(rt) {
   }
   rt.blockBot = blockBot
   const unblockBot = (bot, sessionId, roomId, { recovered = false, session, turnStartedAt, turnStartedOrder } = {}) => {
+    let changed = false
+    const matchesEntry = (entry, explicitScope) => {
+      const sameTarget = entry.roomId === roomId && entry.sessionId === sessionId
+      const localBlock = blockedOrder.get(entry)
+      const causallyAfter = localBlock !== undefined
+        ? (typeof turnStartedOrder === 'number' && turnStartedOrder > localBlock.order)
+        : (typeof entry.at !== 'number' || (typeof turnStartedAt === 'number' && turnStartedAt >= entry.at))
+      const faultScope = explicitScope
+        ?? (localBlock !== undefined
+          ? localBlock.scope
+          : faultScopeOf(bot, entry.sessionId, undefined, entry.roomId, entry.provider, entry.code))
+      const recoverScope = sameTarget
+        ? faultScope
+        : faultScopeOf(bot, sessionId, session, roomId, undefined, entry.code, { forRecovery: true })
+      const sameScope = typeof faultScope === 'string' && faultScope !== '' && faultScope === recoverScope
+      return sameTarget || (recovered && BLOCKING_CODES.has(entry.code) && causallyAfter && sameScope)
+    }
+    const wsMap = workspaceFaultsMap(bot)
+    if (wsMap !== undefined) {
+      for (const [wsScope, entry] of Object.entries(wsMap)) {
+        if (entry == null || typeof entry !== 'object') {
+          dropWorkspaceFault(bot, wsScope)
+          changed = true
+          continue
+        }
+        if (matchesEntry(entry, wsScope)) {
+          dropWorkspaceFault(bot, wsScope)
+          changed = true
+        }
+      }
+    }
     const blocked = bot?.blocked
-    if (blocked == null) return
-    const sameTarget = blocked.roomId === roomId && blocked.sessionId === sessionId
-    // Cross-session recovery for model/ACP faults requires BOTH causal ordering AND a
-    // verified matching effective backend/quota scope so a turn on another provider,
-    // failover route, or workspace-configured custom API backend never clears an
-    // unrelated chat's fault. Unverified scopes stay blocked for same-session recovery.
-    const localBlock = blockedOrder.get(blocked)
-    const causallyAfter = localBlock !== undefined
-      ? (typeof turnStartedOrder === 'number' && turnStartedOrder > localBlock.order)
-      : (typeof blocked.at !== 'number' || (typeof turnStartedAt === 'number' && turnStartedAt >= blocked.at))
-    const faultScope = localBlock !== undefined
-      ? localBlock.scope
-      : faultScopeOf(bot, blocked.sessionId, undefined, blocked.roomId, blocked.provider, blocked.code)
-    const recoverScope = sameTarget
-      ? faultScope
-      : faultScopeOf(bot, sessionId, session, roomId, undefined, blocked.code, { forRecovery: true })
-    const sameScope = typeof faultScope === 'string' && faultScope !== '' && faultScope === recoverScope
-    if (!sameTarget && !(recovered && BLOCKING_CODES.has(blocked.code) && causallyAfter && sameScope)) return
-    if (blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId, { repairOnly: true }) === true) return
-    delete bot.blocked
-    blockedOrder.delete(blocked)
-    void rt.save().catch(() => {})
+    if (blocked != null && matchesEntry(blocked, undefined)) {
+      if (!(blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId, { repairOnly: true }) === true)) {
+        delete bot.blocked
+        blockedOrder.delete(blocked)
+        const nextWs = latestWorkspaceFault(bot)
+        if (nextWs !== undefined) {
+          bot.blocked = nextWs.entry
+        }
+        changed = true
+      }
+    }
+    if (changed) void rt.save().catch(() => {})
   }
 
   // User-initiated dismissal of one or more `bot.blocked` failure notices from Inbox.
@@ -3674,11 +3765,21 @@ export function install(rt) {
         ? entry.at
         : undefined
       if (at !== undefined && Number.isFinite(bot.blocked.at) && bot.blocked.at > at) continue
-      const blockedSessionId = typeof bot.blocked.sessionId === 'string' && bot.blocked.sessionId !== ''
-        ? bot.blocked.sessionId
+      const dismissedBlock = bot.blocked
+      const dismissedScope = blockedFaultScope(bot)
+      const blockedSessionId = typeof dismissedBlock.sessionId === 'string' && dismissedBlock.sessionId !== ''
+        ? dismissedBlock.sessionId
         : undefined
       const currentId = typeof rt.chatOf === 'function' ? rt.chatOf(botId) : undefined
       delete bot.blocked
+      blockedOrder.delete(dismissedBlock)
+      if (isWorkspaceFaultScope(dismissedScope)) {
+        dropWorkspaceFault(bot, dismissedScope)
+      }
+      const nextWs = latestWorkspaceFault(bot)
+      if (nextWs !== undefined) {
+        bot.blocked = nextWs.entry
+      }
       if (blockedSessionId !== undefined) dropLostUserPrompt(blockedSessionId)
       if (typeof currentId === 'string' && currentId !== '' && currentId !== blockedSessionId) {
         dropLostUserPrompt(currentId)
@@ -3696,9 +3797,29 @@ export function install(rt) {
     const fixes = ({ code, provider }) => (signedIn && SIGN_IN_CODES.has(code))
       || (ref !== undefined && KEY_CODES.has(code) && (refs?.get(provider) ?? ref) === ref)
       || (code === 'MISSING_CREDENTIAL' && provider !== undefined && keyed?.has(provider) === true)
-    const lifted = Object.values(state.bots ?? {}).filter(bot => bot.blocked != null && fixes(bot.blocked))
-    if (lifted.length === 0) return
-    for (const bot of lifted) delete bot.blocked
+    let changed = false
+    const lifted = []
+    for (const bot of Object.values(state.bots ?? {})) {
+      const wsMap = workspaceFaultsMap(bot)
+      if (wsMap !== undefined) {
+        for (const [wsScope, wsEntry] of Object.entries(wsMap)) {
+          if (wsEntry != null && fixes(wsEntry)) {
+            dropWorkspaceFault(bot, wsScope)
+            changed = true
+          }
+        }
+      }
+      if (bot.blocked != null && fixes(bot.blocked)) {
+        const old = bot.blocked
+        delete bot.blocked
+        blockedOrder.delete(old)
+        const nextWs = latestWorkspaceFault(bot)
+        if (nextWs !== undefined) bot.blocked = nextWs.entry
+        changed = true
+        if (bot.blocked == null) lifted.push(bot)
+      }
+    }
+    if (!changed) return
     void rt.save().catch(() => {})
     for (const bot of lifted) void rt.releaseKickoff(bot).catch(error => rt.warn('ds-bot: greeting of %s not sent again: %s', bot.name, error))
   }
@@ -6409,5 +6530,5 @@ export function install(rt) {
   const callStep = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.step
   const callTime = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.since
 
-  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callTurn, callStep, callTime, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, blockedFaultScope, conversationFaultScope, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callTurn, callStep, callTime, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, blockedFaultScope, conversationFaultScope, workspaceFaulted, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }
