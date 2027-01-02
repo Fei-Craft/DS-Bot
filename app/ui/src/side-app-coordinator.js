@@ -71,7 +71,7 @@ export function sideAppSnapshot(now) {
   }
 }
 
-export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiveTerminalRef = null }) {
+export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiveTerminalRef = null, closeActivePanelTabRef = null }) {
   const bridge = globalThis.dsBotApp?.sideApp
   const { hooks } = team
   const ui = hooks.useUi(value => value)
@@ -272,6 +272,33 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
       if (closeActiveTerminalRef.current === closeRemoteTerminal) closeActiveTerminalRef.current = null
     }
   }, [bridge, open, closeActiveTerminalRef])
+
+  useEffect(() => {
+    if (!closeActivePanelTabRef) return undefined
+    if (!bridge || !open || generation.current === null) {
+      closeActivePanelTabRef.current = null
+      return undefined
+    }
+    const closeRemotePanelTab = (expectedKey) => {
+      if (generation.current === null || !readyRef.current) return false
+      const now = latest.current
+      if (!now.pane?.id || now.pane.view === 'side') return false
+      if (now.pane.view === 'workspace' && !sideAppVisibleWorkspaceTab(now.ui?.rightPanel)) return false
+      // Flush any coalesced snapshot first so the Side App window's PanelStrip runs
+      // closeActiveRef against the current active tab state instead of a stale one.
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = 0
+        send()
+      }
+      bridge.send({ generation: generation.current, payload: { command: 'close-panel-tab', expectedKey } })
+      return true
+    }
+    closeActivePanelTabRef.current = closeRemotePanelTab
+    return () => {
+      if (closeActivePanelTabRef.current === closeRemotePanelTab) closeActivePanelTabRef.current = null
+    }
+  }, [bridge, open, closeActivePanelTabRef])
 
   useEffect(() => {
     if (!bridge || !open || !pane || timer.current) return

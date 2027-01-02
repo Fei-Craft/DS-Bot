@@ -9,7 +9,7 @@ import { ChatErrorBoundary } from './error-boundary.js'
 import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
 import { buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createRemoteBrowserShow, receivePanel, remoteActions } from './side-app-protocol.js'
-import { handleSideAppKeyDown, sideAppVisibleWorkspaceTab } from './side-app-shortcuts.js'
+import { closeSideAppSurface, handleSideAppKeyDown, sideAppVisibleWorkspaceTab } from './side-app-shortcuts.js'
 import { useMentions, useTheme } from './window-appearance.js'
 import './app.css'
 import './composer-classic.css'
@@ -31,6 +31,7 @@ const feed = {
 }
 const closeActiveTerminalRef = { current: null }
 const closeActivePanelTabRef = { current: null }
+const latestSideAppRef = { current: null }
 const isMacPlatform = () => (typeof navigator !== 'undefined'
   && /mac|iphone|ipad|ipod/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? ''))
 // The hooks the panel reads: each answers from the latest snapshot.
@@ -50,6 +51,7 @@ function SideApp({ state }) {
   }), [actionKey])
   const latestRef = useRef({ state, actions })
   latestRef.current = { state, actions }
+  latestSideAppRef.current = latestRef.current
   useEffect(() => {
     const onKeyDown = (event) => {
       const current = latestRef.current
@@ -111,7 +113,24 @@ if (bridge) {
       const result = latest?.pane?.view === 'workspace' && sideAppVisibleWorkspaceTab(latest.panel) === 'terminal'
         ? closeActiveTerminalRef.current?.()
         : undefined
-      if (result !== 'closed-subtab') void bridge.act('closeWorkspaceTab', ['terminal']).catch(() => {})
+      if (result !== 'closed-subtab' && closeActivePanelTabRef.current?.('ws:terminal') !== true) {
+        void bridge.act('closeWorkspaceTab', ['terminal']).catch(() => {})
+      }
+      return
+    }
+    if (message?.command === 'close-panel-tab') {
+      if (closeActivePanelTabRef.current?.(message.expectedKey) === true) return
+      const current = latestSideAppRef.current
+      const state = current?.state ?? latest
+      if (state?.pane) {
+        const actions = current?.actions ?? remoteActions(bridge, state.names ?? [], state.capabilities ?? {}, () => {}, () => {})
+        closeSideAppSurface({
+          state,
+          actions,
+          closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
+          closeActivePanelTab: expectedKey => closeActivePanelTabRef.current?.(expectedKey),
+        })
+      }
       return
     }
     if (!message?.pane) return

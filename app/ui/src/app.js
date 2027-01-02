@@ -405,6 +405,7 @@ export function App({ initialTeam } = {}) {
   const closeActiveTerminalRef = useRef(null)
   const closeSideAppTerminalRef = useRef(null)
   const closeActivePanelTabRef = useRef(null)
+  const closeSideAppPanelTabRef = useRef(null)
   const teamSidebarActions = useMemo(() => ({
     ...actions,
     toggleSidebar: undefined,
@@ -672,43 +673,37 @@ export function App({ initialTeam } = {}) {
   const runShortcutRef = useRef(runShortcut)
   runShortcutRef.current = runShortcut
 
-  const closeActiveNow = useCallback(({ fromSideApp = false } = {}) => {
-    const uiSnap = team.snapshots?.ui?.() ?? {}
-    const rosterSnap = team.snapshots?.roster?.() ?? {}
-    const surfaceMode = team.snapshots?.surface?.()?.mode ?? 'bot'
-    const browserTabsSnap = team.snapshots?.browserTabs?.() ?? {}
-    return closeActiveSurface({
-      fromSideApp, hasTeamLayer: fromSideApp && hasCloseLayer(),
-      uiSnap,
-      rosterSnap,
-      surfaceMode,
-      browserTabsSnap,
-      actions,
-      closeTopOverlay: closeTopCloseLayer,
-      closeActiveTerminal: () => (fromSideApp
-        ? closeSideAppTerminalRef.current?.()
-        : (closeActiveTerminalRef.current?.() ?? closeSideAppTerminalRef.current?.())),
-      closeActivePanelTab: expectedKey => closeActivePanelTabRef.current?.(expectedKey),
-      isRecording: isShortcutRecording,
-    })
-  }, [team, actions])
+  const surfaceSnapshots = () => ({
+    uiSnap: team.snapshots?.ui?.() ?? {},
+    rosterSnap: team.snapshots?.roster?.() ?? {},
+    surfaceMode: team.snapshots?.surface?.()?.mode ?? 'bot',
+    browserTabsSnap: team.snapshots?.browserTabs?.() ?? {},
+  })
+
+  const closeActiveNow = useCallback(({ fromSideApp = false } = {}) => closeActiveSurface({
+    fromSideApp, hasTeamLayer: fromSideApp && hasCloseLayer(),
+    ...surfaceSnapshots(),
+    actions,
+    closeTopOverlay: closeTopCloseLayer,
+    closeActiveTerminal: () => (fromSideApp
+      ? closeSideAppTerminalRef.current?.()
+      : (closeActiveTerminalRef.current?.() ?? closeSideAppTerminalRef.current?.())),
+    closeActivePanelTab: expectedKey => (fromSideApp
+      ? closeSideAppPanelTabRef.current?.(expectedKey)
+      : closeActivePanelTabRef.current?.(expectedKey)),
+    isRecording: isShortcutRecording,
+  }), [team, actions])
 
   const reloadActiveNow = useCallback(({ fromBrowserView = false, fromSideApp = false, focusEl = null } = {}) => {
-    const uiSnap = team.snapshots?.ui?.() ?? {}
-    const rosterSnap = team.snapshots?.roster?.() ?? {}
-    const surfaceMode = team.snapshots?.surface?.()?.mode ?? 'bot'
-    const browserTabsSnap = team.snapshots?.browserTabs?.() ?? {}
+    const snap = surfaceSnapshots()
     const resolvedFocus = focusEl ?? (typeof document !== 'undefined' ? document.activeElement : null)
     const inRightPanel = Boolean(resolvedFocus && typeof resolvedFocus.closest === 'function' && resolvedFocus.closest('.bt-panel'))
     return reloadActiveSurface({
       fromBrowserView,
       fromSideApp,
       inRightPanel,
-      modal: activeModalOf(uiSnap),
-      uiSnap,
-      rosterSnap,
-      surfaceMode,
-      browserTabsSnap,
+      modal: activeModalOf(snap.uiSnap),
+      ...snap,
       actions,
       triggerWorkspaceRefresh: () => setRightPanelRefreshNonce(n => n + 1),
       isRecording: isShortcutRecording,
@@ -1196,6 +1191,6 @@ export function App({ initialTeam } = {}) {
     })) : null,
     h(ShellOverlayHost, { registry: slots, views })),
   h(ReloadConfirmHost),
-  h(Suspense, { fallback: null }, h(LazySideAppCoordinator, { team, actions, refreshNonce: rightPanelRefreshNonce, closeActiveTerminalRef: closeSideAppTerminalRef })),
+  h(Suspense, { fallback: null }, h(LazySideAppCoordinator, { team, actions, refreshNonce: rightPanelRefreshNonce, closeActiveTerminalRef: closeSideAppTerminalRef, closeActivePanelTabRef: closeSideAppPanelTabRef })),
   h(ErrorToast, views))
 }

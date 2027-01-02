@@ -1012,3 +1012,37 @@ test('SideAppCoordinator bridges close-terminal command and closes an open() tha
     delete globalThis.dsBotApp
   }
 })
+
+test('SideAppCoordinator bridges close-panel-tab for detached worker tabs and ignores side chats', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const closeActivePanelTabRef = { current: null }
+  const view = mount()
+  try {
+    const now = team({ ui: { details: 'b1', view: 'worker', worker: 'w1', rightPanel: { tab: 'files', tabs: ['files'] } } })
+    await view.render({ team: now, actions: now.actions, closeActivePanelTabRef })
+    assert.equal(typeof closeActivePanelTabRef.current, 'function')
+    assert.equal(closeActivePanelTabRef.current('worker:w1'), false, 'must not swallow File -> Close before Side App reports ready')
+
+    await view.tell(() => main.ready(1))
+    const beforeClose = main.sent.length
+    now.state.ui = { ...now.state.ui, worker: 'w2' }
+    await view.render({ team: now, actions: now.actions, closeActivePanelTabRef })
+    assert.equal(closeActivePanelTabRef.current('worker:w2'), true)
+    const trailing = main.sent.slice(beforeClose)
+    assert.ok(trailing.length >= 2, 'pending snapshot is flushed before close-panel-tab')
+    assert.equal(trailing.at(-2).payload.pane.worker, 'w2')
+    assert.deepEqual(trailing.at(-1), { generation: 1, payload: { command: 'close-panel-tab', expectedKey: 'worker:w2' } })
+
+    // Detached side chats stay non-destructive and do not route through close-panel-tab.
+    now.state.ui = { ...now.state.ui, view: 'side', side: 'side-1' }
+    await view.render({ team: now, actions: now.actions, closeActivePanelTabRef })
+    assert.equal(closeActivePanelTabRef.current(), false)
+
+    await view.unmount()
+    assert.equal(closeActivePanelTabRef.current, null, 'unmount clears the panel-tab close delegate')
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})

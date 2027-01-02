@@ -12,21 +12,27 @@ function browserOwnerOf(uiSnap, rosterSnap, surfaceMode) {
   return rosterSnap?.byId?.[uiSnap.details]?.id ?? uiSnap.details
 }
 
+const MODAL_CLOSERS = [
+  ['shortcuts', 'closeShortcuts'],
+  ['palette', 'closePalette'],
+  ['groupSearch', 'closeGroupSearch'],
+  ['releaseNotes', 'closeReleaseNotes'],
+  ['announcements', 'closeAnnouncements'],
+  ['memory', 'closeMemory'],
+  ['settings', 'closeSettings'],
+  ['newChat', 'closeNewChat', 'closeOverlay'],
+  ['exchange', 'closeExchange', 'closeOverlay'],
+  ['signIn', 'closeSignIn'],
+  ['inbox', 'closeInbox'],
+]
+
 function closeTopUiModal(uiSnap, actions) {
   if (!uiSnap || !actions) return false
   // Mirrors z-index stacking in resolveActiveModal:
   // shortcuts > palette / groupSearch > releaseNotes > memory > settings > dialogs > inbox.
-  if (uiSnap.shortcuts) { actions.closeShortcuts?.(); return true }
-  if (uiSnap.palette) { actions.closePalette?.(); return true }
-  if (uiSnap.groupSearch) { actions.closeGroupSearch?.(); return true }
-  if (uiSnap.releaseNotes) { actions.closeReleaseNotes?.(); return true }
-  if (uiSnap.announcements) { actions.closeAnnouncements?.(); return true }
-  if (uiSnap.memory) { actions.closeMemory?.(); return true }
-  if (uiSnap.settings) { actions.closeSettings?.(); return true }
-  if (uiSnap.newChat) { (actions.closeNewChat ?? actions.closeOverlay)?.(); return true }
-  if (uiSnap.exchange) { (actions.closeExchange ?? actions.closeOverlay)?.(); return true }
-  if (uiSnap.signIn) { actions.closeSignIn?.(); return true }
-  if (uiSnap.inbox) { actions.closeInbox?.(); return true }
+  for (const [flag, fn, fallback] of MODAL_CLOSERS) {
+    if (uiSnap[flag]) { (actions[fn] ?? (fallback && actions[fallback]))?.(); return true }
+  }
   return false
 }
 
@@ -59,11 +65,18 @@ export function closeActiveSurface({
 
   if (uiSnap?.details) {
     // The strip closes its own tab and goes back to the one used before it.
-    const onTerminal = uiSnap.view === 'workspace' && uiSnap.rightPanel?.tab === 'terminal'
-    const expectedKey = uiSnap.view === 'workspace' && uiSnap.rightPanel?.tab ? `ws:${uiSnap.rightPanel.tab}` : undefined
-    if (!onTerminal && closeActivePanelTab?.(expectedKey) === true) return true
+    const wsTab = uiSnap.view === 'workspace'
+      ? (fromSideApp ? sideAppVisibleWorkspaceTab(uiSnap.rightPanel) : uiSnap.rightPanel?.tab)
+      : undefined
+    const onTerminal = uiSnap.view === 'workspace' && wsTab === 'terminal'
+    const expectedKey = uiSnap.view === 'workspace' && wsTab
+      ? `ws:${wsTab}`
+      : uiSnap.view === 'worker' && uiSnap.worker
+        ? `worker:${uiSnap.worker}`
+        : undefined
+    if (!onTerminal && !(fromSideApp && uiSnap.view === 'side') && closeActivePanelTab?.(expectedKey) === true) return true
     if (uiSnap.view === 'workspace') {
-      const tab = fromSideApp ? sideAppVisibleWorkspaceTab(uiSnap.rightPanel) : uiSnap.rightPanel?.tab
+      const tab = wsTab
       if (tab === 'terminal') {
         const result = closeActiveTerminal?.()
         if (result === 'closed-subtab' || closeActivePanelTab?.('ws:terminal') === true) return true

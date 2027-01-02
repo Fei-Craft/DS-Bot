@@ -710,14 +710,36 @@ test('a detached workspace close targets the Side App window visible built-in ta
   }), true)
   assert.deepEqual(closed, ['panel'])
 
-  // Detached side chat: Cmd+W dismisses the panel non-destructively without calling closeSideChat.
+  // Detached side chat: Cmd+W dismisses the panel non-destructively without calling closeSideChat or the strip closer.
   closed.length = 0
   assert.equal(closeActiveSurface({
     fromSideApp: true,
     uiSnap: { details: 'bot-1', view: 'side', side: 'side-1' },
     actions,
+    closeActivePanelTab: key => { closed.push(['strip', key]); return true },
   }), true)
   assert.deepEqual(closed, ['panel'])
+
+  // Detached worker tab (macOS File -> Close): consults detached PanelStrip first with `worker:<id>` so it returns to the previous tab,
+  // and falls back to closeWorker only when the strip does not handle it.
+  closed.length = 0
+  actions.closeWorker = (id, workerId) => closed.push(['closeWorker', id, workerId])
+  assert.equal(closeActiveSurface({
+    fromSideApp: true,
+    uiSnap: { details: 'bot-1', view: 'worker', worker: 'w1' },
+    actions,
+    closeActivePanelTab: key => { closed.push(['strip', key]); return true },
+  }), true)
+  assert.deepEqual(closed, [['strip', 'worker:w1']])
+
+  closed.length = 0
+  assert.equal(closeActiveSurface({
+    fromSideApp: true,
+    uiSnap: { details: 'bot-1', view: 'worker', worker: 'w1' },
+    actions,
+    closeActivePanelTab: () => false,
+  }), true)
+  assert.deepEqual(closed, [['closeWorker', 'bot-1', 'w1']])
 
   // Non-Side-App close keeps using the shared rightPanel.tab directly.
   closed.length = 0
