@@ -1,6 +1,9 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  "That date does not exist": "Cette date n'existe pas",
+  "Use YYYY-MM-DD HH:mm": "Utilise YYYY-MM-DD HH:mm",
+  "Use HH:mm, for example 09:00": "Utilise HH:mm, par exemple 09:00",
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file} : {bytes} octets, {lines} lignes non vides dont {distinct} distinctes.",
   "Profile id": "ID du profil",
   "When should Router pick this profile?": 'Quand l’utiliser',

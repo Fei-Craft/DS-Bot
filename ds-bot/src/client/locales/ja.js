@@ -1,6 +1,9 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  "That date does not exist": "その日付は存在しません",
+  "Use YYYY-MM-DD HH:mm": "YYYY-MM-DD HH:mm の形式で入力してください",
+  "Use HH:mm, for example 09:00": "HH:mm の形式で入力してください（例: 09:00）",
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} バイト、空行を除く {lines} 行、重複を除く {distinct} 行。",
   "Profile id": "プロファイル ID",
   "When should Router pick this profile?": '使う場面',

@@ -486,3 +486,167 @@ test('SchedulesPage supports Check script mode, dry-run testing, telemetry badge
   assert.equal(testedPayloads.length, 1)
   assert.match(textOf(afterTest), /No action needed · 0 tokens · CI green · 37 ms/)
 })
+
+test('TaskForm daily kind uses a validated HH:mm text field, never a native picker, and submits the typed time', async (t) => {
+  const f = await openTaskForm(t, await loadSchedulesModule())
+  let view = f.view()
+  assert.equal(f.nativeTypes(view).length, 0, 'no native date/time input may remain')
+  const time = f.timeInput(view)
+  assert.ok(time, 'daily kind renders the Time field')
+  assert.equal(time.props.type, 'text')
+  assert.equal(time.props.inputMode, 'numeric')
+  assert.equal(time.props.placeholder, 'HH:mm')
+  assert.equal(time.props.value, '09:00', 'default stays 09:00')
+  assert.equal(f.submitDisabled(view), false)
+
+  // A malformed time shows its reason beside the field and blocks the submit.
+  f.fill(time, '9:00am')
+  view = f.view()
+  assert.equal(f.timeInput(view).props['aria-invalid'], 'true')
+  assert.equal(f.timeInput(view).props['aria-describedby'], 'bt-task-time-error')
+  assert.deepEqual(f.alerts(view), ['Use HH:mm, for example 09:00'])
+  assert.equal(f.submitDisabled(view), true)
+  f.fill(f.timeInput(view), '24:00')
+  view = f.view()
+  assert.deepEqual(f.alerts(view), ['Use HH:mm, for example 09:00'], '24:00 is not a time of day here (the host refuses it)')
+  f.fill(f.timeInput(view), '')
+  view = f.view()
+  assert.deepEqual(f.alerts(view), ['Pick a time of day'])
+  f.fill(f.timeInput(view), '18:30')
+  view = f.view()
+  assert.equal(f.alerts(view).length, 0)
+  assert.equal(f.timeInput(view).props['aria-invalid'], undefined)
+  f.submit()
+  await f.tick()
+  await f.tick()
+  assert.equal(f.created.length, 1, 'a valid daily task is created')
+  assert.deepEqual(f.created[0].when, { kind: 'daily', time: '18:30', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+})
+
+async function openTaskForm(t, code) {
+  const harness = makeReact()
+  const prevWindow = globalThis.window
+  globalThis.window = { innerWidth: 1200, innerHeight: 800, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false }) }
+  t.after(() => {
+    try { harness.unmount() } finally {
+      if (prevWindow === undefined) delete globalThis.window
+      else globalThis.window = prevWindow
+    }
+  })
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { SchedulesPage } = mod.exports
+  const created = []
+  const actions = {
+    schedules: async () => ({ available: true, canPause: true, tasks: [] }),
+    scheduleCreate: async (payload) => { created.push(payload); return { available: true, canPause: true, tasks: [] } },
+    openSettings() {},
+  }
+  const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
+  const view = () => harness.render(el())
+  view()
+  await tick()
+  await tick()
+  let first = view()
+  findAll(first, n => n.type === 'button' && textOf(n).includes('New task'))[0].props.onClick()
+  first = view()
+  const fill = (input, value) => input.props.onChange({ target: { value } })
+  const fillAll = v => {
+    fill(findAll(v, n => n.type === 'input' && n.props.placeholder === 'Morning briefing')[0], 'Standup')
+    fill(findAll(v, n => n.type === 'textarea')[0], 'Sum up yesterday')
+  }
+  fillAll(first)
+  return {
+    created,
+    view,
+    tick,
+    fill,
+    nativeTypes: v => findAll(v, n => n.type === 'input' && ['date', 'time', 'datetime-local', 'month', 'week'].includes(n.props.type)),
+    timeInput: v => findAll(v, n => n.type === 'input' && n.props['aria-label'] === 'Time')[0],
+    atInput: v => findAll(v, n => n.type === 'input' && n.props['aria-label'] === 'Date and time')[0],
+    submitDisabled: v => findAll(v, n => n.type === 'button' && n.props.type === 'submit')[0].props.disabled,
+    alerts: v => findAll(v, n => n.props.role === 'alert').map(textOf),
+    pickKind: label => findAll(view(), n => n.type === 'button' && textOf(n) === label)[0].props.onClick(),
+    submit: () => findAll(view(), n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} }),
+  }
+}
+
+test('TaskForm weekly kind uses the validated HH:mm text field and submits the typed time', async (t) => {
+  const f = await openTaskForm(t, await loadSchedulesModule())
+  f.pickKind('Every week')
+  let view = f.view()
+  assert.equal(f.nativeTypes(view).length, 0)
+  assert.ok(f.timeInput(view), 'weekly renders the Time field')
+  f.fill(f.timeInput(view), '07:15')
+  view = f.view()
+  assert.equal(f.alerts(view).length, 0)
+  f.submit()
+  await f.tick()
+  await f.tick()
+  assert.equal(f.created.length, 1)
+  assert.deepEqual(f.created[0].when, { kind: 'weekly', time: '07:15', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, weekdays: [1, 2, 3, 4, 5] })
+})
+
+test('TaskForm once kind uses a validated YYYY-MM-DD HH:mm text field and submits the ISO moment', async (t) => {
+  const f = await openTaskForm(t, await loadSchedulesModule())
+  f.pickKind('Once')
+  let view = f.view()
+  assert.equal(f.nativeTypes(view).length, 0)
+  const at = f.atInput(view)
+  assert.ok(at, 'at kind renders the Date and time field')
+  assert.equal(at.props.type, 'text')
+  assert.equal(at.props.placeholder, 'YYYY-MM-DD HH:mm')
+  assert.match(at.props.value, /^\d{4}-\d{2}-\d{2}T\d{2}:00$/, 'default keeps the inAnHour shape')
+  // inAnHour() truncates to the hour, so the default may sit 1 ms ahead of
+  // "now"; the flow below uses a fixed future moment instead of leaning on it.
+  const fixedAt = '2030-06-01T09:00'
+  const expectedIso = new Date(fixedAt).toISOString()
+  f.fill(f.atInput(view), '2020-01-01T09:00')
+  view = f.view()
+  assert.equal(f.atInput(view).props['aria-invalid'], 'true')
+  assert.deepEqual(f.alerts(view), ['Pick a time in the future'])
+  assert.equal(f.submitDisabled(view), true)
+  f.fill(f.atInput(view), '2030-02-30T09:00')
+  view = f.view()
+  assert.deepEqual(f.alerts(view), ['That date does not exist'], 'Feb 30 must not roll over to Mar 1')
+  f.fill(f.atInput(view), '2030-13-01T09:00')
+  view = f.view()
+  assert.deepEqual(f.alerts(view), ['Use YYYY-MM-DD HH:mm'])
+  f.fill(f.atInput(view), '2030-01-01T25:00')
+  view = f.view()
+  assert.deepEqual(f.alerts(view), ['Use YYYY-MM-DD HH:mm'])
+  f.fill(f.atInput(view), '')
+  view = f.view()
+  assert.deepEqual(f.alerts(view), ['Pick a date and time'])
+  assert.equal(f.submitDisabled(view), true)
+  // The placeholder's space separator is the form a reader types; it is
+  // accepted and submitted as the same machine moment as the T spelling —
+  // locked by submitting it for real, not only by the field's verdict.
+  f.fill(f.atInput(view), '2030-06-01 09:00')
+  view = f.view()
+  assert.equal(f.alerts(view).length, 0, 'the space separator is accepted')
+  assert.equal(f.submitDisabled(view), false)
+  f.submit()
+  await f.tick()
+  await f.tick()
+  assert.equal(f.created.length, 1, 'a one-off task typed with the space separator is created')
+  assert.deepEqual(f.created[0].when, { kind: 'at', at: expectedIso }, 'and resolves to the same machine moment as the T spelling')
+})
+
+
+test('TaskForm once kind submits the T spelling of the moment as the same ISO value', async (t) => {
+  const f = await openTaskForm(t, await loadSchedulesModule())
+  f.pickKind('Once')
+  let view = f.view()
+  f.fill(f.atInput(view), '2030-06-01T09:00')
+  view = f.view()
+  assert.equal(f.alerts(view).length, 0)
+  assert.equal(f.submitDisabled(view), false)
+  f.submit()
+  await f.tick()
+  await f.tick()
+  assert.equal(f.created.length, 1)
+  assert.deepEqual(f.created[0].when, { kind: 'at', at: new Date('2030-06-01T09:00').toISOString() })
+})
