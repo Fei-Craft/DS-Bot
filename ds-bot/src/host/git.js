@@ -5,7 +5,7 @@
 import { execFile } from 'node:child_process'
 import { lstat, open, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, win32 as win32Path } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, parse, relative, resolve, win32 as win32Path } from 'node:path'
 import { promisify } from 'node:util'
 import { within } from './folders.js'
 
@@ -586,11 +586,37 @@ const rootsOf = async (rt, sessionId, signal, platform = process.platform) => {
   return { primary, roots, self: selfOf(rt, sessionId) }
 }
 
-// Rejects any repository root that encloses a protected Harness/team data root
-// (e.g. a dotfiles repo at `~` containing `~/.dsh` or `~/.ds-bot`), while preserving
-// the team-workspace-inside-data exemption handled by `rt.guarded`/`rt.isProtectedData`.
+const realBeyondForFence = async (rt, dir, platform) => {
+  const realFn = typeof rt.realBeyond === 'function'
+    ? path => rt.realBeyond(path)
+    : typeof rt.real === 'function'
+      ? path => rt.real(path)
+      : undefined
+  if (realFn !== undefined) {
+    try {
+      const resolved = await realFn(dir)
+      if (typeof resolved === 'string' && resolved !== '') return resolved
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err
+    }
+  }
+  const rest = []
+  for (let at = resolvePathFor(dir, '.', platform); ; ) {
+    const found = await realpath(at).catch(() => undefined)
+    if (found !== undefined) return rest.reduce((acc, seg) => joinFor(acc, seg, platform), found)
+    const parent = dirnameFor(at, platform)
+    if (parent === at) return resolvePathFor(dir, '.', platform)
+    const base = useWin32FsPath(platform, at) ? win32Path.basename(at) : basename(at)
+    rest.unshift(base)
+    at = parent
+  }
+}
+
+// Rejects any repository root that equals or encloses a protected Harness/team data root
+// (e.g. a dotfiles repo at `~` containing `~/.dsh` or `~/.ds-bot`). Paths strictly inside
+// protected data are checked first by `rt.isProtectedData` / `rt.inData`, which handles
+// both registered and unregistered default team-workspace exemptions on the read path.
 const enclosesProtectedData = async (rt, target, platform = process.platform, env = process.env) => {
-  if (typeof rt.guarded === 'function' && await rt.guarded(target) === true) return true
   const rawDirs = [
     rt.dshHome,
     rt.home,
@@ -602,15 +628,10 @@ const enclosesProtectedData = async (rt, target, platform = process.platform, en
   if (typeof home === 'string' && home !== '') {
     rawDirs.push(joinFor(home, '.dsh', platform), joinFor(home, '.ds-bot', platform))
   }
-  const realFn = typeof rt.realBeyond === 'function'
-    ? dir => rt.realBeyond(dir)
-    : typeof rt.real === 'function'
-      ? dir => rt.real(dir)
-      : dir => realpath(dir).catch(() => resolvePathFor(dir, '.', platform))
   for (const dir of rawDirs) {
     const resolvedDir = resolvePathFor(dir, '.', platform)
     if (withinRoot(resolvedDir, target, platform)) return true
-    const realDir = await realFn(dir)
+    const realDir = await realBeyondForFence(rt, dir, platform)
     if (typeof realDir === 'string' && realDir !== '' && withinRoot(realDir, target, platform)) return true
   }
   return false

@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { delimiter, join, relative } from 'node:path'
 import { after, test } from 'node:test'
 import { READ_ONLY_SUBCOMMANDS, expandGitConfigPath, gitEnv, gitRoutes, withinRoot } from '../src/host/git.js'
+import { install as installFolders } from '../src/host/folders.js'
+import { install as installWorkspacePanel } from '../src/host/workspace-panel.js'
 
 const ANN = { name: 'Ann Author', email: 'ann@example.com' }
 const BOB = { name: 'Bob Builder', email: 'bob@example.com' }
@@ -2707,14 +2709,88 @@ test('repoOf rejects enclosing repos containing private Bot folders or protected
   assert.equal(errPrivate?.code, 'bot/refused')
   assert.ok(privateCalls.some(c => c.target === repo && c.opts?.search === true))
 
-  // 4. Enclosing repo containing a protected data root (rt.guarded or DS_BOT_SHELL_DATA) is refused.
-  const rtGuarded = {
+  // 4. Enclosing repo containing a protected data root (rt.home / rt.dshHome / DS_BOT_SHELL_DATA) is refused,
+  // even when a protected root path does not exist yet on disk (ENOENT on realpath).
+  const rtHomeData = {
     ...rtFor(repo),
-    guarded: async target => target === repo,
+    home: join(repo, '.ds-bot-missing'),
   }
-  const errGuarded = await failure(call(gitRoutes(rtGuarded), 'git-repo', { sessionId: 's1' }))
-  assert.equal(errGuarded?.code, 'bot/refused')
+  const errHomeData = await failure(call(gitRoutes(rtHomeData), 'git-repo', { sessionId: 's1' }))
+  assert.equal(errHomeData?.code, 'bot/refused')
 
   const errEnvData = await failure(call(gitRoutes(rtFor(repo), { env: { ...process.env, DS_BOT_SHELL_DATA: shellData } }), 'git-repo', { sessionId: 's1' }))
   assert.equal(errEnvData?.code, 'bot/refused')
+})
+
+test('unregistered default team workspace inside team data stays readable across git-repo, git-log, and git-commit', async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-default-ws-')))
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
+
+  const teamHome = join(base, 'team-data')
+  const dshHome = join(base, 'dsh-data')
+  const defaultWs = join(teamHome, 'workspace')
+  const repo = join(defaultWs, 'app')
+  const secretSibling = join(teamHome, 'secrets-repo')
+  mkdirSync(repo, { recursive: true })
+  mkdirSync(dshHome, { recursive: true })
+  mkdirSync(secretSibling, { recursive: true })
+
+  for (const dir of [repo, secretSibling, base]) {
+    git(dir, 'init', '-q', '-b', 'main')
+    writeFileSync(join(dir, 'note.txt'), 'ok\n')
+    git(dir, 'add', 'note.txt')
+    commit(dir, 'initial commit')
+  }
+
+  // Real production folders.js + workspace-panel.js guards with NO registered workspaceId:
+  // `rt.guarded(repo)` is true (write guard requires registered workspace), while
+  // `rt.isProtectedData(repo)` exempts the default team workspace for reads.
+  let activeCwd = repo
+  const rt = {
+    ctx: {
+      workspaceRegistry: { get: () => undefined },
+      sessions: { get: id => (id === 'classic-1' ? { id, header: { id, cwd: activeCwd }, snapshotEvents: () => [] } : undefined) },
+      get: () => undefined,
+      on: () => () => {},
+      scope: { dispose: () => {} },
+    },
+    state: { workspaceId: undefined, bots: [], rooms: [] },
+    config: {},
+    home: teamHome,
+    dshHome,
+    load: async () => {},
+    selfOf: () => undefined,
+    agentOf: id => (id === 'classic-1' ? { id } : undefined),
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    groupOwners: new Map(),
+    taskOwners: new Map(),
+    pastOwners: new Map(),
+  }
+  installFolders(rt)
+  installWorkspacePanel(rt)
+
+  assert.equal(await rt.guarded(repo), true, 'write guard still blocks unregistered default workspace')
+  assert.equal(await rt.isProtectedData(repo), false, 'read guard exempts unregistered default workspace')
+
+  const routes = gitRoutes(rt)
+  const repoInfo = await call(routes, 'git-repo', { sessionId: 'classic-1' })
+  assert.equal(repoInfo.root, repo)
+  assert.equal(repoInfo.counts.commits, 1)
+
+  const logInfo = await call(routes, 'git-log', { sessionId: 'classic-1' })
+  assert.equal(logInfo.commits.length, 1)
+
+  const commitInfo = await call(routes, 'git-commit', { sessionId: 'classic-1', sha: logInfo.commits[0].sha })
+  assert.equal(commitInfo.sha, logInfo.commits[0].sha)
+
+  // Non-workspace sibling inside team data is still blocked by isProtectedData, and an
+  // enclosing repo containing teamHome/dshHome is still blocked by enclosesProtectedData.
+  const rtSibling = { ...rt, resolveWorkspaceRoots: async () => [{ path: secretSibling, name: 'secrets-repo', primary: true }] }
+  const errSibling = await failure(call(gitRoutes(rtSibling), 'git-repo', { sessionId: 'classic-1' }))
+  assert.equal(errSibling?.code, 'bot/refused')
+
+  const rtEnclosing = { ...rt, resolveWorkspaceRoots: async () => [{ path: base, name: 'base', primary: true }] }
+  const errEnclosing = await failure(call(gitRoutes(rtEnclosing), 'git-repo', { sessionId: 'classic-1' }))
+  assert.equal(errEnclosing?.code, 'bot/refused')
 })
