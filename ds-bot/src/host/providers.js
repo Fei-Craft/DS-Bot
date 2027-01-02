@@ -45,7 +45,7 @@ import {
 export { PROTOCOLS, maxTokensFitsWindow, sanitizeMaxTokens } from './provider-schema.js'
 const PI_AI = 'llm-pi-ai'
 const DEEPSEEK = 'llm-deepseek'
-const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
+export const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 // The protocols whose model-listing the pi-ai adapter can read. A route on any other
 // protocol has no refresh entry: the adapter would answer DISCOVERY_UNSUPPORTED.
 const LISTABLE_PROTOCOLS = new Set([...PROTOCOLS, 'google-generative-ai'])
@@ -54,7 +54,7 @@ const DEEPSEEK_ENDPOINT = 'https://api.deepseek.com/anthropic'
 // What an empty capacity field is worth on each adapter family, shown beside the field.
 export const PI_AI_DEFAULTS = { contextWindow: 128000, maxTokens: 16384, input: ['text'] }
 export const DEEPSEEK_DEFAULTS = { contextWindow: 128000, maxTokens: 16384, input: ['text'] }
-const MAX_MODELS = 500
+export const MAX_MODELS = 500
 // pi-ai guesses compatibility from the endpoint hostname and treats any unrecognized
 // gateway as OpenAI's own server (sending the `developer` role, `store: false`, and
 // `max_completion_tokens`). Every OpenAI-compatible server accepts `system` and
@@ -106,7 +106,7 @@ function isLocalIpv6(host) {
   return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80
 }
 
-const isLocalEndpoint = (baseURL) => {
+export const isLocalEndpoint = (baseURL) => {
   if (typeof baseURL !== 'string') return false
   let url
   try { url = new URL(baseURL) } catch { return false }
@@ -1079,6 +1079,10 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const key = typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
     const ref = keyRefFor(provider)
     const info = await credentials.describe(ref)
+    // A Bot-supplied endpoint must never inherit a pre-existing credential.
+    if (body.requireFreshKey && (info.configured || [...keyRefs().values()].includes(ref))) {
+      throw invalid('Choose a provider id with an unused credential')
+    }
     if (key !== undefined && info.writable === false) throw invalid(`The API key for ${provider} is set outside DS Bot and cannot be changed here`)
     // A blank key keeps a key that is already there, else the provider's own sign-in.
     const keyed = key !== undefined || info.configured === true

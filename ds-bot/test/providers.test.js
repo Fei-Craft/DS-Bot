@@ -17,6 +17,7 @@ import { builtinPresets } from '../src/host/provider-presets.js'
 import * as providersHost from '../src/host/providers.js'
 import { checkKey, install, keyRefFor } from '../src/host/providers.js'
 import { fakePiAiImageRequestTarget } from './fake-ctx.js'
+import { providerTools } from '../src/host/provider-tools.js'
 
 // A DSH with the official DeepSeek route, an account route, and the pi-ai adapter: its
 // directory offers catalog providers, and its settings take path writes the way DSH's
@@ -114,6 +115,224 @@ function dsh({ keys = {}, readOnly = [], user = {}, base = {}, deepseekUser = {}
 
 const needing = async rt => (await rt.catalog({ fresh: true })).filter(entry => entry.needsKey).map(entry => entry.provider)
 const row = (view, id) => view.providers.find(provider => provider.id === id)
+
+function adminTools(rt) {
+  const ref = `secret-ref:${'a'.repeat(32)}`
+  const refs = new Map([[ref, 'mock-value']])
+  Object.assign(rt, {
+    load: async () => {}, readOnly: () => undefined, isMain: id => id === 'main',
+    chatOwners: new Map([['chat', 'main'], ['task', 'main'], ['other', 'member']]),
+    chatOf: id => id === 'main' ? 'chat' : 'other',
+    secrets: { consumeRef: async (handle, { botId }) => {
+      const value = refs.get(handle)
+      if (botId !== 'main' || !refs.delete(handle)) throw new Error('private error')
+      return value
+    } },
+  })
+  const tools = providerTools(rt, { schema: { type: 'string' } })
+  const call = (name, action, args = {}, id = 'chat') => tools.find(t => t.name === `manage_${name}`).execute({ provider: 'relay', action, ...args }, { agent: { id } })
+  return { call, ref, refs }
+}
+
+test('Main provider tools use the settings lifecycle and one-time keys without echoing credentials', async () => {
+  const { rt, store } = dsh()
+  const { call, ref, refs } = adminTools(rt)
+  const add = { base_url: 'https://example.test/v1', models: ['alpha'], with_key: true }
+  const request = JSON.parse(await call('gateway', 'add', add)).request_secret
+  assert.equal(request.purpose, 'Provider key: add relay at https://example.test/v1')
+  assert.match(await call('gateway', 'add', { ...add, secret_ref: ref }), /added/)
+  assert.equal(JSON.parse(await call('gateway', 'test')).ok, true)
+  assert.match(await call('provider_key', 'set', { secret_ref: 'plaintext' }), /failed/)
+  assert.equal(JSON.parse(await call('provider_key', 'set')).request_secret.purpose, 'Provider key: set relay at https://example.test/v1')
+  assert.equal(store.RELAY_API_KEY, 'mock-value')
+  assert.equal(JSON.parse(await call('gateway', 'list')).providers.some(p => p.id === 'relay'), true)
+  assert.match(await call('gateway', 'rename', { name: 'My relay' }), /renamed/)
+  assert.equal(JSON.parse(await call('gateway', 'get')).name, 'My relay')
+  assert.deepEqual(JSON.parse(await call('models', 'discover')).models, ['relay-1', 'relay-2'])
+  rt.state.bots.hidden = { private: true, model: 'relay/alpha' }
+  assert.match(await call('models', 'replace', { models: ['relay-1'] }), /still assigned/)
+  assert.match(await call('gateway', 'remove'), /still assigned/)
+  assert.match(await call('provider_key', 'clear'), /still assigned/)
+  assert.equal(JSON.parse(await call('models', 'replace', { models: ['alpha', 'relay-1'], from_discovery: true })).updated, 'relay')
+  assert.equal((await rt.providerDetail('relay')).models.user[1].contextWindow, 128000)
+  delete rt.state.bots.hidden
+  assert.deepEqual(JSON.parse(await call('models', 'list')).models, ['alpha', 'relay-1'])
+  assert.doesNotMatch(await call('provider_key', 'set', { secret_ref: ref }), /saved|private error/)
+  refs.set(ref, 'rotated-value')
+  assert.equal(await call('provider_key', 'set', { secret_ref: ref }), 'Provider key saved.')
+  assert.equal(store.RELAY_API_KEY, 'rotated-value')
+  assert.deepEqual(JSON.parse(await call('provider_key', 'status')), { configured: true, writable: true, shared: false })
+  assert.match(await call('provider_key', 'clear'), /cleared/)
+  assert.equal(store.RELAY_API_KEY, undefined)
+  assert.match(await call('gateway', 'remove'), /removed/)
+  assert.equal(row(await rt.providersView(), 'relay'), undefined)
+})
+
+test('Main chat connects a keyed relay without knowing model IDs, then maintains its live list', async () => {
+  const { rt, store, discovered } = dsh()
+  const { call, ref } = adminTools(rt)
+  const args = { base_url: 'https://relay.example/v1', with_key: true }
+  const card = JSON.parse(await call('gateway', 'add', args)).request_secret
+  assert.equal(card.purpose, 'Provider key: add relay at https://relay.example/v1')
+  const added = JSON.parse(await call('gateway', 'add', { ...args, secret_ref: ref }))
+  assert.deepEqual(added.models, ['relay-1', 'relay-2'])
+  assert.ok(discovered.some(([, req]) => req.baseURL === args.base_url && !req.provider && req.apiKey === store.RELAY_API_KEY))
+  assert.deepEqual(JSON.parse(await call('models', 'remove', { models: ['relay-2'] })).models, ['relay-1'])
+  assert.deepEqual(JSON.parse(await call('models', 'add', { models: ['manual'] })).models, ['relay-1', 'manual'])
+  assert.deepEqual(JSON.parse(await call('models', 'refresh')).models, ['relay-1', 'manual', 'relay-2'])
+  assert.equal((await rt.providerDetail('relay')).models.user[0].contextWindow, 128000)
+  assert.equal((await rt.catalog({ fresh: true })).some(row => row.ref === 'relay/manual'), true)
+})
+
+test('Main chat connects official API subscriptions and edits providers with no custom URL', async () => {
+  for (const provider of ['moonshotai', 'minimax-token-plan', 'deepseek-official']) {
+    const { rt } = dsh()
+    const { call, ref } = adminTools(rt)
+    if (provider === 'deepseek-official') {
+      assert.match(await call('provider_key', 'set', { provider, secret_ref: ref }), /saved/)
+    } else {
+      const args = { provider, with_key: true, models: ['first'] }
+      assert.equal(JSON.parse(await call('gateway', 'add', args)).request_secret.delivery, 'ref')
+      assert.equal(JSON.parse(await call('gateway', 'add', { ...args, secret_ref: ref })).added, provider)
+    }
+    assert.ok(JSON.parse(await call('provider_key', 'status', { provider })).configured)
+    assert.ok(JSON.parse(await call('models', 'add', { provider, models: ['second'] })).models.includes('second'))
+    assert.deepEqual(JSON.parse(await call('models', 'replace', { provider, models: ['second'] })).models, ['second'])
+    assert.deepEqual(JSON.parse(await call('models', 'list', { provider })).models, ['second'])
+  }
+})
+
+test('provider tools reject ordinary, detached, read-only and demoted sessions before writes', async () => {
+  const { rt, writes } = dsh()
+  const { call, ref, refs } = adminTools(rt)
+  for (const id of ['other', 'task', 'unknown']) {
+    for (const name of ['gateway', 'models', 'provider_key']) assert.match(await call(name, name === 'provider_key' ? 'status' : 'list', {}, id), /Only a Main/)
+  }
+  rt.readOnly = () => 'locked'
+  assert.match(await call('gateway', 'list'), /Only a Main/)
+  rt.readOnly = () => undefined
+  const args = { provider: 'deepseek-official', secret_ref: ref }
+  rt.secrets.consumeRef = async () => { rt.isMain = () => false; return 'mock-value' }
+  assert.match(await call('provider_key', 'set', args), /Only a Main/)
+  assert.equal(refs.size, 1)
+  assert.deepEqual(writes, [])
+})
+
+test('provider tools refuse inherited and shared keys, URL credentials, plaintext and upstream error leaks', async () => {
+  const { rt, writes } = dsh({ keys: { RELAY_API_KEY: 'existing' }, user: { providers: { shared: { apiKeyEnv: 'DEEPSEEK_API_KEY' } } } })
+  const { call, ref, refs } = adminTools(rt)
+  const opts = { base_url: 'https://example.test', models: ['one'], secret_ref: ref }
+  assert.match(await call('gateway', 'add', opts), /already in use/)
+  assert.match(await call('gateway', 'add', { ...opts, base_url: 'https://example.test/?token=test' }), /credential-free/)
+  assert.match(await call('provider_key', 'clear', { provider: 'shared' }), /shared/)
+  assert.match(await call('provider_key', 'set', { provider: 'deepseek-official', secret_ref: 'plaintext' }), /shared/)
+  rt.testProvider = async () => { throw new Error('private upstream error') }
+  assert.match(await call('gateway', 'test', { provider: 'shared' }), /^Provider operation failed\. Check settings/)
+  assert.equal(refs.size, 1)
+  assert.deepEqual(writes, [])
+})
+
+test('provider tools enforce user turn origin, global prefs assignments, catalog metadata, pre-validation, env overrides, and private LAN key rotation', async () => {
+  const { rt, writes } = dsh({
+    user: { providers: { lan: { api: 'openai-completions', baseURL: 'http://192.168.1.5:8000/v1', apiKeyEnv: 'LAN_API_KEY', models: [{ id: 'local-1' }] } } },
+    base: { providers: { corp: { api: 'openai-completions', baseURL: 'https://corp.example/v1', apiKeyEnv: 'CORP_API_KEY', models: [{ id: 'corp-1', name: 'Corp One', contextWindow: 64000, compat: { supportsStore: false } }] } } },
+    keys: { LAN_API_KEY: 'lan-key', CORP_API_KEY: 'corp-key' },
+  })
+  const { call, ref, refs } = adminTools(rt)
+
+  // 1. Turn origin gating: peer requests, scheduled tasks, duty turns, and non-user turns are rejected,
+  // while mid-turn user interruption promotes a hidden peer-request turn to user-originated.
+  rt.live = new Map([['chat', { turn: 1, userInput: false, info: { role: 'request', audience: 'bot' } }]])
+  rt.isHiddenBotWorkTurn = (_botId, info) => info?.role === 'request'
+  rt.userSaidIn = id => rt.live.get(id)?.userInput === true
+  assert.match(await call('gateway', 'list'), /Only a Main/)
+  assert.match(await call('provider_key', 'clear', { provider: 'lan' }), /Only a Main/)
+
+  rt.live.set('chat', { turn: 1, userInput: true, info: { role: 'request', audience: 'bot' } })
+  assert.equal(JSON.parse(await call('gateway', 'list')).providers.some(p => p.id === 'lan'), true)
+
+  rt.live.set('chat', { turn: 2, userInput: false, info: { role: 'schedule' } })
+  assert.match(await call('gateway', 'remove', { provider: 'lan' }), /Only a Main/)
+
+  // User secret-card completion turn (role: 'secret' in DM) is allowed, while room-scoped secret turns stay blocked.
+  rt.live.set('chat', { turn: 2, userInput: false, info: { role: 'secret' } })
+  assert.equal(JSON.parse(await call('gateway', 'list')).providers.some(p => p.id === 'lan'), true)
+  rt.live.set('chat', { turn: 2, userInput: false, info: { role: 'secret', roomId: 'r1' } })
+  assert.match(await call('gateway', 'list'), /Only a Main/)
+
+  rt.live.set('chat', { turn: 3, userInput: true })
+  rt.forDuty = () => true
+  assert.match(await call('gateway', 'list'), /Only a Main/)
+  rt.forDuty = () => false
+  assert.equal(JSON.parse(await call('gateway', 'list')).providers.some(p => p.id === 'lan'), true)
+
+  // 2. Global prefs model assignments (defaultBotModel, auxiliaryModel, memoryReviewModel, approvalModel) & active workers block removal/clear.
+  for (const field of ['defaultBotModel', 'auxiliaryModel', 'memoryReviewModel', 'approvalModel']) {
+    rt.state.prefs = { [field]: 'lan/local-1' }
+    assert.match(await call('gateway', 'remove', { provider: 'lan' }), /still assigned/, field)
+    assert.match(await call('provider_key', 'clear', { provider: 'lan' }), /still assigned/, field)
+  }
+  rt.state.prefs = {}
+  rt.workerOwners = new Map([['w1', { model: 'lan/local-1' }]])
+  assert.match(await call('provider_key', 'clear', { provider: 'lan' }), /still assigned/, 'active worker')
+  rt.workerOwners.clear()
+
+  // 3. Private LAN HTTP endpoint configured in Settings allows key rotation via manage_provider_key set.
+  const lanCard = JSON.parse(await call('provider_key', 'set', { provider: 'lan' })).request_secret
+  assert.equal(lanCard.purpose, 'Provider key: set lan at http://192.168.1.5:8000/v1')
+
+  // 4. launchEnvironment DEEPSEEK_BASE_URL override is reflected in the secure card target.
+  const prevGet = rt.ctx.get
+  rt.ctx.get = name => name === 'launchEnvironment'
+    ? new Map([['DEEPSEEK_BASE_URL', { value: 'https://proxy.example/v1' }]])
+    : prevGet(name)
+  const dsCard = JSON.parse(await call('provider_key', 'set', { provider: 'deepseek-official' })).request_secret
+  assert.equal(dsCard.purpose, 'Provider key: set deepseek-official at https://proxy.example/v1')
+  rt.ctx.get = prevGet
+
+  // 5. Pre-validation rejects malformed ROUTE_ID, hidden catalog IDs, and duplicate models BEFORE consuming secret_ref.
+  const beforeWrites = writes.length
+  assert.match(await call('gateway', 'add', { provider: 'relay-', base_url: 'https://example.test/v1', models: ['a'], secret_ref: ref }), /unused lowercase/)
+  assert.match(await call('gateway', 'add', { provider: 'relay--1', base_url: 'https://example.test/v1', models: ['a'], secret_ref: ref }), /unused lowercase/)
+  assert.match(await call('gateway', 'add', { provider: 'openai-codex', base_url: 'https://example.test/v1', models: ['a'], secret_ref: ref }), /unused lowercase/)
+  assert.match(await call('gateway', 'add', { provider: 'good-relay', base_url: 'https://example.test/v1', models: ['a', 'a'], secret_ref: ref }), /unique model IDs/)
+  assert.equal(refs.size, 1, 'one-time secret_ref must not be consumed on pre-validation failure')
+  assert.equal(writes.length, beforeWrites)
+
+  // 6. OAuth-only catalog provider is omitted from list and rejected on add.
+  const prevListConfigurable = rt.ctx.llm.listConfigurableProviders
+  rt.ctx.llm.listConfigurableProviders = () => [
+    ...prevListConfigurable(),
+    { provider: 'github-copilot', displayName: 'GitHub Copilot', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'github-copilot'], declared: false, nativeAuth: { oauth: true, env: [] } },
+  ]
+  assert.equal(JSON.parse(await call('gateway', 'list')).addable.some(p => p.id === 'github-copilot'), false)
+  assert.match(await call('gateway', 'add', { provider: 'github-copilot', with_key: true }), /addable API provider/)
+  rt.ctx.llm.listConfigurableProviders = prevListConfigurable
+
+  // 7. Catalog rename returns a clear unsupported message instead of generic failure.
+  assert.match(await call('gateway', 'rename', { provider: 'deepseek-official', name: 'Renamed' }), /cannot be renamed/)
+
+  // 8. manage_models preserves installed catalog metadata and inherited metadata (even when user.models is []).
+  assert.equal(JSON.parse(await call('gateway', 'add', { provider: 'anthropic' })).added, 'anthropic')
+  assert.deepEqual(JSON.parse(await call('models', 'add', { provider: 'anthropic', models: ['claude-c'] })).models, ['claude-a', 'claude-b', 'claude-c'])
+  const anthropicDetail = await rt.providerDetail('anthropic')
+  assert.equal(anthropicDetail.models.user[0].contextWindow, 200000)
+  assert.deepEqual(anthropicDetail.models.user[0].input, ['text', 'image'])
+  assert.equal(anthropicDetail.models.user[0].ref, undefined)
+
+  // Inherited metadata preserved when user.models is empty array.
+  const origDetail = rt.providerDetail
+  rt.providerDetail = async p => {
+    const d = await origDetail(p)
+    if (p === 'corp') d.models.user = []
+    return d
+  }
+  assert.deepEqual(JSON.parse(await call('models', 'add', { provider: 'corp', models: ['corp-2'] })).models, ['corp-1', 'corp-2'])
+  rt.providerDetail = origDetail
+  const corpDetail = await rt.providerDetail('corp')
+  assert.equal(corpDetail.models.user[0].contextWindow, 64000)
+  assert.deepEqual(corpDetail.models.user[0].compat, { supportsStore: false })
+})
 
 test('models of a provider whose API key is set nowhere need the key', async () => {
   const user = { providers: { moonshotai: { apiKeyEnv: 'MOONSHOTAI_API_KEY' }, bedrock: {} } }

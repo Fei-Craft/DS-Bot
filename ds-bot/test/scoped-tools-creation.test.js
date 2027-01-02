@@ -570,6 +570,36 @@ test('a Session ds-bot does not own sees none of the team tools', async (t) => {
   assert.equal(host.ctx.registeredTools.get('show_view').description, 'global')
 })
 
+test('provider administration is scoped to writable Main own chats across direct, Code Mode and local CLI catalogs', async t => {
+  const team = structuredClone(TEAM)
+  team.rooms.r1.sessions.a = 'group-a'
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  rt.state.bots.a.tasks = ['a-task', 'a-fork'].map(sessionId => ({
+    id: sessionId, title: 'Work', status: 'running', sessionId, segments: [], startedAt: 2, updatedAt: 2,
+    ...(sessionId === 'a-fork' ? { forkedPrefixSessionId: sessionId } : {}),
+  }))
+  await rt.save()
+  const check = (id, allowed) => {
+    const direct = scopedNames(host, id)
+    const local = rt.scopedToolsOf(id).map(tool => tool.name)
+    const hidden = rt.hiddenToolsFor(id)
+    for (const name of ['manage_gateway', 'manage_models', 'manage_provider_key']) {
+      assert.equal(direct.includes(name), allowed, `direct ${id} ${name}`)
+      assert.equal(local.includes(name), allowed, `CLI ${id} ${name}`)
+      assert.equal(hidden.has(name), !allowed, `Code Mode ${id} ${name}`)
+    }
+  }
+  for (const id of ['a', 'b', 'group-a', 'a-task', 'a-fork']) {
+    await host.agentCreated(id)
+    check(id, id === 'a')
+  }
+  rt.readOnly = () => 'read only'
+  rt.syncScopedSession('a')
+  check('a', false)
+})
+
 test('Main Router guidance matches scoped management tools without Direct execution instructions', async t => {
   const team = structuredClone(TEAM)
   team.bots.a.workMode = 'router'
@@ -593,6 +623,11 @@ test('Main Router guidance matches scoped management tools without Direct execut
   for (const name of ['mcp_call', 'bash', 'run_code', 'read', 'write', 'browser_exec']) assert.equal(rt.workerToolAllowed('a', name), false)
   rt.workerOwners.set('research', { id: 'w', sessionId: 'research', botId: 'a', status: 'running', model: 'test/model' })
   await host.agentCreated('research')
+  for (const name of ['manage_gateway', 'manage_models', 'manage_provider_key']) {
+    assert.ok(tools.includes(name), name)
+    assert.ok(!scopedNames(host, 'b').includes(name), name)
+    assert.equal(rt.workerToolAllowed('research', name), false)
+  }
   for (const name of ['watch', 'unwatch', 'list_watches', 'read_event', 'come_back']) {
     assert.ok(tools.includes(name), `Router manages ${name}`)
     assert.equal(rt.workerToolAllowed('research', name), false)

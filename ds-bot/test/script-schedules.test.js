@@ -383,6 +383,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
     { name: 'bash', description: 'run shell', parameters: {}, async execute() { return 'shell' } },
     { name: 'save_capability', description: 'save cap', parameters: {}, async execute() { return 'cap' } },
     { name: 'delete_section', description: 'delete a section', parameters: {}, async execute() { return 'gone' } },
+    ...['manage_gateway', 'manage_models', 'manage_provider_key'].map(name => ({ name, description: name, parameters: {}, async execute() { return 'blocked' } })),
     { name: 'browser_exec', description: 'run browser script', parameters: {}, async execute() { return 'scripted' } },
     { name: 'browser_resume', description: 'resume browser handoff', parameters: {}, async execute() { return 'resumed' } },
     { name: 'read', description: 'read file', parameters: {}, async execute() { return 'ok' } },
@@ -457,7 +458,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
   const checkTools = await call('schedule-test', {
     target: 'm1',
     title: 'Tool surface check',
-    script: 'return JSON.stringify({ hasRead: typeof tools.read, hasWrite: typeof tools.write, hasBash: typeof tools.bash, hasSaveCap: typeof tools.save_capability, hasDeleteSection: typeof tools.delete_section, hasBrowserExec: typeof tools.browser_exec, hasBrowserResume: typeof tools.browser_resume });',
+    script: 'return JSON.stringify({ hasRead: typeof tools.read, hasWrite: typeof tools.write, hasBash: typeof tools.bash, hasSaveCap: typeof tools.save_capability, hasDeleteSection: typeof tools.delete_section, providers: [typeof tools.manage_gateway, typeof tools.manage_models, typeof tools.manage_provider_key], hasBrowserExec: typeof tools.browser_exec, hasBrowserResume: typeof tools.browser_resume });',
   })
   assert.equal(checkTools.ok, true)
   assert.equal(checkTools.value.result.outcome, 'triggered')
@@ -467,6 +468,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
     hasBash: 'undefined',
     hasSaveCap: 'undefined',
     hasDeleteSection: 'undefined',
+    providers: ['undefined', 'undefined', 'undefined'],
     hasBrowserExec: 'undefined',
     hasBrowserResume: 'undefined',
   })

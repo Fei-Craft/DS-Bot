@@ -19,6 +19,7 @@ import {
   GROUP_ONLY_TOOLS,
   LAZY_MCP_TOOLS,
   MESSAGE_INLINE_MAX,
+  PROVIDER_ADMIN_TOOLS,
   ROLE_MAX,
   ROOM_MODES,
   SCHEDULE_TARGET_TOOLS,
@@ -32,6 +33,7 @@ import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
 import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
+import { providerAdminAvailable, providerTools } from './provider-tools.js'
 import { NAME_MAX } from './requests.js'
 import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
@@ -1821,6 +1823,8 @@ export function install(rt) {
     return result
   })
 
+  rt.teamTools.push(...providerTools(rt, output))
+
   rt.teamTools.push(defineTool({
     name: 'list_bot_models',
     description: 'List the models a Bot can run on, as provider/model refs for create_bot and update_bot. A model in use also lists the thinking levels it serves.',
@@ -2593,7 +2597,7 @@ export function install(rt) {
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
     const canScriptSchedule = rt.canScriptSchedule?.(id)
     const lazyMcp = rt.isLazyMcpEnabled?.(id, scope) === true
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}:${lazyMcp ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${providerAdminAvailable(rt, id) ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}:${lazyMcp ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2604,6 +2608,9 @@ export function install(rt) {
       for (const def of rt.teamTools) if (!rt.workerToolAllowed(id, def.name)) hidden.add(def.name)
     }
     const s = scopeOf(id)
+    if (!providerAdminAvailable(rt, id)) {
+      for (const name of PROVIDER_ADMIN_TOOLS) hidden.add(name)
+    }
     hidden.add(RELAY_ONLY_TOOL)
     if (!rt.canScheduleInGroup?.(id)) hidden.add('group_schedule_create')
     if (!rt.canScriptSchedule?.(id)) hidden.add('schedule_script')
@@ -4543,7 +4550,7 @@ export function install(rt) {
     }
   }
 
-  const mainOnlyToolSet = new Set(MAIN_ONLY_TOOLS)
+  const mainOnlyToolSet = new Set([...MAIN_ONLY_TOOLS, ...PROVIDER_ADMIN_TOOLS])
   let cachedTeamToolNames = null
   let cachedTeamToolVersion = -1
   let cachedTeamToolCount = -1

@@ -95,6 +95,13 @@ test('secret-ref handles are deterministic HMACs with 0700/0600 permissions, str
   const ref1 = await refs.issueRef({ botId: 'b2', sessionId: 's1', requestId: 'r1', field: 'API_KEY', value: val })
   assert.match(ref1, SECRET_REF_PATTERN)
 
+  const providerTarget = 'Provider key: add relay at https://example.test/v1'
+  const bound = await refs.issueRef({ botId: 'b2', requestId: 'provider', value: val, providerTarget })
+  await assert.rejects(refs.consumeRef(ref1, { botId: 'b2', providerTarget }), { code: 'SECRET_REF_FORBIDDEN' })
+  await assert.rejects(refs.consumeRef(bound, { botId: 'b2', providerTarget: `${providerTarget}/other` }), { code: 'SECRET_REF_FORBIDDEN' })
+  await assert.rejects(refs.consumeRefs([bound], { botId: 'b2' }), { code: 'SECRET_REF_FORBIDDEN' })
+  assert.equal(await refs.consumeRef(bound, { botId: 'b2', providerTarget }), val)
+
   // Deterministic for same inputs & salt.
   const ref1Again = await refs.issueRef({ botId: 'b2', sessionId: 's1', requestId: 'r1', field: 'API_KEY', value: val })
   assert.equal(ref1Again, ref1)
@@ -202,6 +209,33 @@ test('encrypted store encrypts secret-ref files on disk with domain-separated AA
   assert.throws(() => decryptSecrets(envelope, pass))
 
   assert.equal(await bench.rt.secrets.consumeRef(ref, { botId: 'b2' }), secret)
+})
+
+test('a Main Bot provider key card binds the one-time handle to the displayed gateway', async t => {
+  const bench = start()
+  t.after(bench.stop)
+  await bench.view()
+  const { rt, tool } = bench
+  rt.live.set(rt.chatOf('m1'), { turn: 1, userInput: true })
+  let endpoint = 'https://gateway.example/v1'
+  rt.providerDetail = async id => ({ id, key: { writable: true, ref: 'RELAY_API_KEY' }, baseURL: { value: endpoint } })
+  rt.keyRefs = () => new Map([['relay', 'RELAY_API_KEY']])
+  const secret = fresh()
+  let saved = false
+  rt.saveProvider = async ({ key }) => { saved = key === secret }
+  const args = { action: 'set', provider: 'relay' }
+  const request = JSON.parse((await tool('manage_provider_key', args, 'm1')).text).request_secret
+  await tool('request_secret', request, 'm1')
+  const [card] = (await bench.view()).secretRequests.m1
+  assert.equal(card.purpose, `Provider key: set relay at ${endpoint}`)
+  assert.ok((await bench.call('secret-set', { requestId: card.id, value: secret })).ok)
+  const secret_ref = bench.delivered.at(-1).text.match(/secret-ref:[0-9a-f]{32}/)[0]
+  endpoint = 'https://other.example/v1'
+  assert.match((await tool('manage_provider_key', { ...args, secret_ref }, 'm1')).text, /failed/)
+  assert.equal(saved, false)
+  endpoint = 'https://gateway.example/v1'
+  assert.equal((await tool('manage_provider_key', { ...args, secret_ref }, 'm1')).text, 'Provider key saved.')
+  assert.equal(saved, true)
 })
 
 test('request_secret delivery=ref issues a one-time handle consumed by save_capability without leaking plaintext', async (t) => {

@@ -13,7 +13,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
-import { VAULT_SHELL_TOOL } from './constants.js'
+import { PROVIDER_ADMIN_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
 import { removeFileWithRetry, replaceFile, writeFileFlushed } from './files.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
 import { serviceOf } from './services.js'
@@ -44,6 +44,7 @@ const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/
 // Allowed read/query/MCP tools still run through DSH's ToolExecutionPipeline and
 // privacy/secret guards.
 const DISALLOWED_SCRIPT_TOOLS = new Set([
+  ...PROVIDER_ADMIN_TOOLS,
   'run_code', 'browser_exec',
   'bash', 'pwsh', VAULT_SHELL_TOOL,
   'write', 'edit', 'apply_patch', 'str_replace_editor', 'working_directory',

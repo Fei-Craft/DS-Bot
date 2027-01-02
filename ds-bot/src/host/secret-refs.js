@@ -198,7 +198,7 @@ export function createSecretRefs({
     }
   }
 
-  function issueRef({ botId, sessionId = '', requestId, field = 'value', value, ttlMs = DEFAULT_TTL_MS }) {
+  function issueRef({ botId, sessionId = '', requestId, field = 'value', value, providerTarget, ttlMs = DEFAULT_TTL_MS }) {
     return serialize(async () => {
       if (typeof botId !== 'string' || botId === '') throw codedError('SECRET_REF_INVALID', 'A secret reference requires a Bot id.')
       if (typeof requestId !== 'string' || requestId === '') throw codedError('SECRET_REF_INVALID', 'A secret reference requires a request id.')
@@ -214,6 +214,7 @@ export function createSecretRefs({
       const record = {
         botId,
         sessionId: String(sessionId),
+        ...(providerTarget !== undefined ? { providerTarget } : {}),
         value,
         savedAt: now(),
         ttlMs: Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_TTL_MS,
@@ -252,7 +253,7 @@ export function createSecretRefs({
     return join(filesDir, botId)
   }
 
-  async function readAndValidateRef(ref, botId, { unlinkExpired = false } = {}) {
+  async function readAndValidateRef(ref, botId, { unlinkExpired = false, providerTarget } = {}) {
     const match = typeof ref === 'string' ? SECRET_REF_PATTERN.exec(ref) : null
     if (match === null) throw codedError('SECRET_REF_INVALID', 'Invalid secret reference format.')
     if (typeof botId !== 'string' || botId === '') throw codedError('SECRET_REF_FORBIDDEN', 'A Bot id is required to consume a secret reference.')
@@ -282,6 +283,9 @@ export function createSecretRefs({
     if (entry?.botId !== botId) {
       throw codedError('SECRET_REF_FORBIDDEN', 'This secret reference belongs to another Bot.')
     }
+    if (entry.providerTarget !== providerTarget) {
+      throw codedError('SECRET_REF_FORBIDDEN', 'This secret reference is for a different destination.')
+    }
     const ttl = Number.isFinite(entry.ttlMs) && entry.ttlMs > 0 ? entry.ttlMs : DEFAULT_TTL_MS
     if (!Number.isFinite(entry.savedAt) || now() - entry.savedAt > ttl) {
       if (unlinkExpired) await unlinkFile(filePath).catch(() => {})
@@ -293,9 +297,9 @@ export function createSecretRefs({
     return { ref, hex, filePath, value: entry.value, savedAt: entry.savedAt, ttl }
   }
 
-  function consumeRef(ref, { botId } = {}) {
+  function consumeRef(ref, { botId, providerTarget } = {}) {
     return serialize(async () => {
-      const item = await readAndValidateRef(ref, botId, { unlinkExpired: true })
+      const item = await readAndValidateRef(ref, botId, { unlinkExpired: true, providerTarget })
       // Delete BEFORE returning plaintext so a handle can never be consumed twice.
       try {
         await unlinkFile(item.filePath)
