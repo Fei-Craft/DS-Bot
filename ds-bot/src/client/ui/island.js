@@ -113,7 +113,7 @@ export function IslandPod({
   const lead = [
     dotTone ? h('span', { key: 'dot', className: 'bt-island-pod-dot', 'data-tone': dotTone, 'aria-hidden': true }) : null,
     icon ? h('span', { key: 'ico', className: 'bt-island-pod-ico', 'aria-hidden': true }, icon) : null,
-    h('span', { key: 'lbl', className: 'bt-island-pod-label' }, h('span', { className: 'bt-island-fit' }, label)),
+    h('span', { key: 'lbl', className: 'bt-island-pod-label' }, label),
     meta ? h('span', { key: 'meta', className: 'bt-island-pod-meta' }, meta) : null,
     count !== null && count !== undefined ? h('span', { key: 'cnt', className: 'bt-island-pod-count' }, count) : null,
     faces,
@@ -288,7 +288,6 @@ export const ISLAND_CSS = `
 :where(.bt-island-pod-main){flex:1 1 auto;min-width:0;min-height:32px;display:flex;align-items:center;gap:12px;padding:5px 8px 5px 7.5px;border:0;border-radius:16px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .14s ease}
 :where(.bt-island-pod-main:hover){background:var(--bt-hover)}
 :where(.bt-island-pod-main:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
-:where(.bt-island-fit){display:contents}
 :where(.bt-island-pod-label){flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.bt-island-pod-meta){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 :where(.bt-island-pod-count){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}

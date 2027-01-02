@@ -10,50 +10,9 @@ export function workerModelLabel(ref, roster) {
   return isLocalRoute(ref) && ref.endsWith('/default') ? model?.provider : model?.name
 }
 
-/** What can run a Worker: the models DSH serves, then the CLIs on this machine. */
-export function executorOptions(roster, localAgents, extraRefs = []) {
-  const seen = new Set()
-  const dshOptions = []
-  for (const entry of roster?.models ?? []) {
-    if (!entry?.ref || isLocalRoute(entry.ref) || seen.has(entry.ref)) continue
-    seen.add(entry.ref)
-    dshOptions.push({
-      value: entry.ref,
-      label: entry.name ? `${entry.name} (${entry.providerName || entry.provider || 'DSH'})` : entry.ref,
-    })
-  }
-  const localOptions = []
-  for (const agent of localAgents?.agents ?? []) {
-    if (!agent?.route) continue
-    const ref = `${agent.route}/default`
-    if (seen.has(ref)) continue
-    seen.add(ref)
-    localOptions.push({
-      value: ref,
-      label: agent.name || agent.route,
-    })
-  }
-  for (const entry of roster?.models ?? []) {
-    if (!entry?.ref || !isLocalRoute(entry.ref) || seen.has(entry.ref)) continue
-    seen.add(entry.ref)
-    localOptions.push({
-      value: entry.ref,
-      label: workerModelLabel(entry.ref, roster) || entry.ref,
-    })
-  }
-  const customOptions = []
-  for (const ref of extraRefs) {
-    if (typeof ref !== 'string' || ref === '' || seen.has(ref)) continue
-    seen.add(ref)
-    customOptions.push({ value: ref, label: ref })
-  }
-  const groups = [
-    { value: '', label: t('Same model as Bot') },
-  ]
-  if (dshOptions.length > 0) groups.push({ group: t('DS Bot models'), options: dshOptions })
-  if (localOptions.length > 0) groups.push({ group: t('Local agents'), options: localOptions })
-  if (customOptions.length > 0) groups.push({ group: t('Saved'), options: customOptions })
-  return groups
+/** A Worker's thinking level by name; an id its model does not list stays readable. */
+export function workerEffortLabel(ref, effort, roster) {
+  return effort && (roster.models?.find(model => model.ref === ref)?.reasoning?.efforts?.find(({ id }) => id === effort)?.name ?? effort)
 }
 
 export function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, existing = false }) {
