@@ -766,6 +766,7 @@ export function install(rt) {
     reason: rawReason,
     actor = { kind: 'user', source: 'settings' },
     allowPinned = false,
+    expectedRevision,
   }) {
     const key = normalizeProfileKey(rawKey)
     if (key === undefined) {
@@ -783,6 +784,9 @@ export function install(rt) {
       }
       if (!allowPinned && existing.pinned === true) {
         throw invalid(`User Profile key "${key}" is pinned by the user and cannot be deleted by an Agent.`, 'user-profile/pinned')
+      }
+      if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
+        throw invalid(`User Profile key "${key}" changed while waiting for approval (expected revision ${expectedRevision}, found ${existing.revision}). Re-read and retry.`, 'user-profile/conflict')
       }
       const { at, time } = nextJournalStamp()
       const before = cloneEntry(existing)
@@ -1519,7 +1523,8 @@ export function install(rt) {
         if (existing.pinned === true) {
           throw invalid(`User Profile key "${key}" is pinned by the user and cannot be deleted by an Agent.`, 'user-profile/pinned')
         }
-        if (rt.isPrivate?.(bot.id) === true) {
+        const isPrivateBot = rt.isPrivate?.(bot.id) === true
+        if (isPrivateBot) {
           await approvePrivateBotWrite(exec, bot, { action: 'delete', key, currentValue: existing.value, reason })
         }
         const source = await sourceLabelFor(sessionId, roomId)
@@ -1528,6 +1533,7 @@ export function install(rt) {
           reason,
           actor: { kind: 'bot', botId: bot.id, botName: bot.name, source },
           allowPinned: false,
+          ...(isPrivateBot ? { expectedRevision: existing.revision } : {}),
         })
         return projectForRoom(roomId, `Deleted User Profile entry "${key}". Recorded in journal.jsonl for 1-click undo.`)
       }

@@ -18,7 +18,7 @@ const rawBrowserExecDef = (script.tools ?? script.toolDefs ?? []).find(tool => t
 const browserExecDef = rawBrowserExecDef
   ? {
       ...rawBrowserExecDef,
-      description: 'Run a JavaScript function body in this Bot\'s browser. Async helpers in scope: goto, snapshot(opts?), items, findRef(text, role?), click, hover, type(ref, text|{credential}, submit?), fill(ref, text|{credential}), select, upload, press, scroll, wait(msOrText), tabs("list"|"select"|"close", index?), screenshot, back, done. Batch multi-step actions into one script and return or call done(value). For login, payment, or captcha handoff, stop and call browser_handoff.',
+      description: 'Run a JavaScript function body in this Bot\'s browser. Async helpers: goto, snapshot(opts?), items, findRef(text, role?), click, hover, type(ref, text|{credential}, submit?), fill(ref, text|{credential}), select, upload, press, scroll, wait(msOrText), tabs("list"|"select"|"close", index?), screenshot, back, done. Batch steps in one script and return or call done(value). For login, payment, or captcha, call browser_handoff.',
       execute: (args, ctx) => rawBrowserExecDef.execute(args, {
         ...ctx,
         origin: {

@@ -218,7 +218,7 @@ function ParentPicker({ value, onChange, candidates, disabled = false }) {
       acct.origins?.[0] ? h('span', { className: 'bt-acct-parent-chip-host' }, acct.origins[0]) : null))))
 }
 
-function TotpPreview({ accountId, actions }) {
+function TotpPreview({ accountId, vaultApi }) {
   const [state, setState] = useState({ loading: true, error: '', code: '', period: 30, remainingSec: 30, issuer: '', fetchedAt: 0 })
   const [remaining, setRemaining] = useState(30)
   const [copied, setCopied] = useState(false)
@@ -226,9 +226,9 @@ function TotpPreview({ accountId, actions }) {
   const alive = useRef(true)
 
   const fetchCode = useCallback(async () => {
-    if (typeof actions?.vaultAccountReveal !== 'function') return
+    if (typeof vaultApi?.vaultAccountReveal !== 'function') return
     try {
-      const res = await actions.vaultAccountReveal(accountId, 'totp')
+      const res = await vaultApi.vaultAccountReveal(accountId, 'totp')
       if (!alive.current) return
       const period = Number(res?.period) > 0 ? Number(res.period) : 30
       const rem = Number.isFinite(res?.remainingSec) ? Math.max(0, Math.ceil(res.remainingSec)) : period
@@ -246,7 +246,7 @@ function TotpPreview({ accountId, actions }) {
       if (!alive.current) return
       setState(prev => ({ ...prev, loading: false, error: hostText(failure?.message ?? String(failure)) }))
     }
-  }, [accountId, actions])
+  }, [accountId, vaultApi])
 
   useEffect(() => {
     alive.current = true
@@ -307,7 +307,7 @@ function TotpPreview({ accountId, actions }) {
               h('span', { className: 'bt-acct-totp-fill', style: { width: `${pct}%` } }))))
 }
 
-function AccountEditForm({ account, accounts, roster, actions, run, disabled, onSaved, onCancel }) {
+function AccountEditForm({ account, accounts, roster, vaultApi, run, disabled, onSaved, onCancel }) {
   const [label, setLabel] = useState(account.label ?? '')
   const [originsText, setOriginsText] = useState((account.origins ?? []).join(', '))
   const [identifier, setIdentifier] = useState(account.identifier ?? '')
@@ -333,10 +333,10 @@ function AccountEditForm({ account, accounts, roster, actions, run, disabled, on
   const ready = origins.length > 0 && identifier.trim() !== '' && !busy && !disabled
 
   const generatePassword = async () => {
-    if (disabled || busy || typeof actions?.vaultGeneratePassword !== 'function') return
+    if (disabled || busy || typeof vaultApi?.vaultGeneratePassword !== 'function') return
     setLocalError('')
     try {
-      const res = await actions.vaultGeneratePassword({ length: 20, symbols: true })
+      const res = await vaultApi.vaultGeneratePassword({ length: 20, symbols: true })
       if (typeof res?.password === 'string' && res.password !== '') {
         setPassword(res.password)
         setShowDraftPwd(true)
@@ -356,7 +356,7 @@ function AccountEditForm({ account, accounts, roster, actions, run, disabled, on
   }
 
   const save = async () => {
-    if (!ready || typeof actions?.vaultAccountUpdate !== 'function') return
+    if (!ready || typeof vaultApi?.vaultAccountUpdate !== 'function') return
     setBusy(true)
     setLocalError('')
     const patch = {
@@ -379,7 +379,7 @@ function AccountEditForm({ account, accounts, roster, actions, run, disabled, on
     const recoveryCodes = parseLines(recoveryText)
     if (recoveryCodes.length > 0) patch.recoveryCodes = recoveryCodes
     try {
-      const ok = await run(actions.vaultAccountUpdate(patch))
+      const ok = await run(vaultApi.vaultAccountUpdate(patch))
       if (ok) {
         setPassword('')
         setTotpInput('')
@@ -509,7 +509,7 @@ function AccountEditForm({ account, accounts, roster, actions, run, disabled, on
       h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: !ready, onClick: () => { void save() } }, busy ? t('Saving…') : t('Save'))))
 }
 
-function AddAccountForm({ accounts, roster, actions, run, disabled, onDone }) {
+function AddAccountForm({ accounts, roster, vaultApi, run, disabled, onDone }) {
   const [label, setLabel] = useState('')
   const [originsText, setOriginsText] = useState('')
   const [identifier, setIdentifier] = useState('')
@@ -533,10 +533,10 @@ function AddAccountForm({ accounts, roster, actions, run, disabled, onDone }) {
   const ready = origins.length > 0 && identifier.trim() !== '' && !busy && !disabled
 
   const generatePassword = async () => {
-    if (disabled || busy || typeof actions?.vaultGeneratePassword !== 'function') return
+    if (disabled || busy || typeof vaultApi?.vaultGeneratePassword !== 'function') return
     setLocalError('')
     try {
-      const res = await actions.vaultGeneratePassword({ length: 20, symbols: true })
+      const res = await vaultApi.vaultGeneratePassword({ length: 20, symbols: true })
       if (typeof res?.password === 'string' && res.password !== '') {
         setPassword(res.password)
         setShowPwd(true)
@@ -556,7 +556,7 @@ function AddAccountForm({ accounts, roster, actions, run, disabled, onDone }) {
   }
 
   const submit = async () => {
-    if (!ready || typeof actions?.vaultAccountCreate !== 'function') return
+    if (!ready || typeof vaultApi?.vaultAccountCreate !== 'function') return
     setBusy(true)
     setLocalError('')
     const payload = {
@@ -577,7 +577,7 @@ function AddAccountForm({ accounts, roster, actions, run, disabled, onDone }) {
     const recoveryCodes = parseLines(recoveryText)
     if (recoveryCodes.length > 0) payload.recoveryCodes = recoveryCodes
     try {
-      const ok = await run(actions.vaultAccountCreate(payload))
+      const ok = await run(vaultApi.vaultAccountCreate(payload))
       if (ok) {
         setPassword('')
         setTotpInput('')
@@ -704,7 +704,7 @@ function AccountRow({
   node,
   accounts,
   roster,
-  actions,
+  vaultApi,
   run,
   open,
   onToggleOpen,
@@ -781,11 +781,11 @@ function AccountRow({
       setPwdCountdown(0)
       return
     }
-    if (typeof actions?.vaultAccountReveal !== 'function') return
+    if (typeof vaultApi?.vaultAccountReveal !== 'function') return
     setRevealing('password')
     setRevealError('')
     try {
-      const res = await actions.vaultAccountReveal(account.id, 'password')
+      const res = await vaultApi.vaultAccountReveal(account.id, 'password')
       setRevealedPwd(typeof res?.password === 'string' ? res.password : '')
     } catch (failure) {
       setRevealError(hostText(failure?.message ?? String(failure)))
@@ -799,11 +799,11 @@ function AccountRow({
       if (await writeClipboardText(revealedPwd)) markCopied('password')
       return
     }
-    if (typeof actions?.vaultAccountReveal !== 'function') return
+    if (typeof vaultApi?.vaultAccountReveal !== 'function') return
     setRevealing('copy-password')
     setRevealError('')
     try {
-      const res = await actions.vaultAccountReveal(account.id, 'password')
+      const res = await vaultApi.vaultAccountReveal(account.id, 'password')
       if (typeof res?.password === 'string' && res.password !== '') {
         if (await writeClipboardText(res.password)) markCopied('password')
       }
@@ -819,11 +819,11 @@ function AccountRow({
       setRecoveryCodes(null)
       return
     }
-    if (typeof actions?.vaultAccountReveal !== 'function') return
+    if (typeof vaultApi?.vaultAccountReveal !== 'function') return
     setRevealing('recovery')
     setRevealError('')
     try {
-      const res = await actions.vaultAccountReveal(account.id, 'recoveryCodes')
+      const res = await vaultApi.vaultAccountReveal(account.id, 'recoveryCodes')
       setRecoveryCodes(Array.isArray(res?.recoveryCodes) ? res.recoveryCodes : [])
       scheduleArchiveHide()
     } catch (failure) {
@@ -838,11 +838,11 @@ function AccountRow({
       setPwdHistory(null)
       return
     }
-    if (typeof actions?.vaultAccountReveal !== 'function') return
+    if (typeof vaultApi?.vaultAccountReveal !== 'function') return
     setRevealing('history')
     setRevealError('')
     try {
-      const res = await actions.vaultAccountReveal(account.id, 'passwordHistory')
+      const res = await vaultApi.vaultAccountReveal(account.id, 'passwordHistory')
       setPwdHistory(Array.isArray(res?.passwordHistory) ? res.passwordHistory : [])
       scheduleArchiveHide()
     } catch (failure) {
@@ -853,10 +853,10 @@ function AccountRow({
   }
 
   const setAccountStatus = async (status) => {
-    if (readOnly || busyStatus || typeof actions?.vaultAccountUpdate !== 'function') return
+    if (readOnly || busyStatus || typeof vaultApi?.vaultAccountUpdate !== 'function') return
     setBusyStatus(true)
     try {
-      const ok = await run(actions.vaultAccountUpdate({ id: account.id, status }))
+      const ok = await run(vaultApi.vaultAccountUpdate({ id: account.id, status }))
       if (ok) onChanged()
     } finally {
       setBusyStatus(false)
@@ -864,8 +864,8 @@ function AccountRow({
   }
 
   const removeAccount = async () => {
-    if (readOnly || typeof actions?.vaultAccountDelete !== 'function') return
-    const ok = await run(actions.vaultAccountDelete(account.id))
+    if (readOnly || typeof vaultApi?.vaultAccountDelete !== 'function') return
+    const ok = await run(vaultApi.vaultAccountDelete(account.id))
     if (ok) onChanged()
   }
 
@@ -936,7 +936,7 @@ function AccountRow({
               allowed.slice(0, 5).map(bot => h(BotAvatar, { key: bot.id, bot, size: 20, badge: false, live: false })))))),
   open
     ? h('div', { className: 'bt-secret-edit bt-acct-detail' },
-        account.hasTotp ? h(TotpPreview, { accountId: account.id, actions }) : null,
+        account.hasTotp ? h(TotpPreview, { accountId: account.id, vaultApi }) : null,
         revealError ? h(StatusAlert, { error: revealError }) : null,
         h('div', { className: 'bt-acct-actions-bar' },
           hasPassword
@@ -1041,7 +1041,7 @@ function AccountRow({
               account,
               accounts,
               roster,
-              actions,
+              vaultApi,
               run,
               disabled: readOnly,
               onSaved: () => { setEditing(false); onChanged() },
@@ -1096,8 +1096,8 @@ function resolveVaultActions(raw) {
   }
 }
 
-export function AccountsSection({ roster, actions: rawActions, run, Section, readOnly = false }) {
-  const actions = useMemo(() => resolveVaultActions(rawActions), [rawActions])
+export function AccountsSection({ roster, actions, run, Section, readOnly = false }) {
+  const vaultApi = useMemo(() => resolveVaultActions(actions), [actions])
   const [data, setData] = useState({ locked: false, accounts: [], signupRules: [] })
   const [loadError, setLoadError] = useState('')
   const [openId, setOpenId] = useState(null)
@@ -1112,10 +1112,10 @@ export function AccountsSection({ roster, actions: rawActions, run, Section, rea
   const rosterRevision = roster?.revision ?? 0
 
   const refresh = useCallback(async () => {
-    if (typeof actions?.vaultAccountsList !== 'function') return
+    if (typeof vaultApi?.vaultAccountsList !== 'function') return
     const ticket = ++latestRef.current
     try {
-      const res = await actions.vaultAccountsList()
+      const res = await vaultApi.vaultAccountsList()
       if (!aliveRef.current || ticket !== latestRef.current) return
       setLoadError('')
       setData({
@@ -1127,7 +1127,7 @@ export function AccountsSection({ roster, actions: rawActions, run, Section, rea
       if (!aliveRef.current || ticket !== latestRef.current) return
       setLoadError(hostText(failure?.message ?? String(failure)))
     }
-  }, [actions])
+  }, [vaultApi])
 
   useEffect(() => {
     aliveRef.current = true
@@ -1136,8 +1136,8 @@ export function AccountsSection({ roster, actions: rawActions, run, Section, rea
   }, [refresh, storeLocked, storeMode, rosterRevision])
 
   const locked = storeLocked || data.locked
-  const accounts = locked ? [] : (data.accounts.length > 0 || typeof actions?.vaultAccountsList === 'function' ? data.accounts : (roster?.accounts ?? []))
-  const signupRules = locked ? [] : (data.signupRules.length > 0 || typeof actions?.vaultAccountsList === 'function' ? data.signupRules : (roster?.accountSignupRules ?? []))
+  const accounts = locked ? [] : (data.accounts.length > 0 || typeof vaultApi?.vaultAccountsList === 'function' ? data.accounts : (roster?.accounts ?? []))
+  const signupRules = locked ? [] : (data.signupRules.length > 0 || typeof vaultApi?.vaultAccountsList === 'function' ? data.signupRules : (roster?.accountSignupRules ?? []))
   const treeRows = useMemo(() => buildAccountTree(accounts, collapsedIds), [accounts, collapsedIds])
 
   const toggleTree = (id) => {
@@ -1150,12 +1150,12 @@ export function AccountsSection({ roster, actions: rawActions, run, Section, rea
   }
 
   const revokeRule = async (rule) => {
-    if (readOnly || typeof actions?.vaultSignupRuleDelete !== 'function') return
+    if (readOnly || typeof vaultApi?.vaultSignupRuleDelete !== 'function') return
     const key = rule.id ?? `${rule.botId}:${rule.site}`
     setRevokingKey(key)
     try {
       const payload = rule.id ? { id: rule.id } : { botId: rule.botId, site: rule.site }
-      const ok = await run(actions.vaultSignupRuleDelete(payload))
+      const ok = await run(vaultApi.vaultSignupRuleDelete(payload))
       if (ok) void refresh()
     } finally {
       if (aliveRef.current) setRevokingKey('')
@@ -1191,7 +1191,7 @@ export function AccountsSection({ roster, actions: rawActions, run, Section, rea
             node,
             accounts,
             roster,
-            actions,
+            vaultApi,
             run,
             readOnly,
             open: openId === node.account.id,
@@ -1204,7 +1204,7 @@ export function AccountsSection({ roster, actions: rawActions, run, Section, rea
                 key: 'add',
                 accounts,
                 roster,
-                actions,
+                vaultApi,
                 run,
                 disabled: readOnly,
                 onDone: (saved) => { setAdding(false); if (saved) void refresh() },

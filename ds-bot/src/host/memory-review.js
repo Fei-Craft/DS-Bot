@@ -1238,13 +1238,18 @@ export function installReview(rt, memory) {
         return
       }
       const { changes, leftOut, profilePatches, leftOutProfilePatches } = parsed
+      const safeForLog = (raw) => {
+        let out = mask?.(raw) ?? raw
+        if (typeof rt.redactSecrets === 'function') out = rt.redactSecrets(out)
+        return out
+      }
       for (const change of leftOut) {
         const whole = JSON.stringify(change)
-        rt.warn('ds-bot: memory review of %s left out a change: %s', name, secretEntry(whole) ? 'it looks like a key, token, password, or ID number, which memory never keeps' : `it is not a well-formed change: ${clip(whole, 160)}`)
+        rt.warn('ds-bot: memory review of %s left out a change: %s', name, secretEntry(whole) ? 'it looks like a key, token, password, or ID number, which memory never keeps' : `it is not a well-formed change: ${clip(safeForLog(whole), 160)}`)
       }
       for (const patch of leftOutProfilePatches ?? []) {
         const whole = JSON.stringify(patch)
-        rt.warn('ds-bot: memory review of %s left out a profilePatch: %s', name, secretEntry(whole) ? 'it looks like a secret, which User Profile never keeps' : `it is not a well-formed profilePatch: ${clip(whole, 160)}`)
+        rt.warn('ds-bot: memory review of %s left out a profilePatch: %s', name, secretEntry(whole) ? 'it looks like a secret, which User Profile never keeps' : `it is not a well-formed profilePatch: ${clip(safeForLog(whole), 160)}`)
       }
       // The limit is what one answer may hold, not a cut of the one the model
       // gave: every change in it is kept or set aside, none is dropped.

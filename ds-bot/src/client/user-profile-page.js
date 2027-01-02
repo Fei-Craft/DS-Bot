@@ -433,7 +433,7 @@ function ProfileEntryRow({
         }, h(TrashIcon)))))
 }
 
-function HistoryDrawer({ open, onClose, roster, actions, readOnly, onUndone }) {
+function HistoryDrawer({ open, onClose, roster, profileApi, readOnly, onUndone }) {
   const [shown, leaving] = useLinger(open, DRAWER_EXIT_MS)
   const [rows, setRows] = useState(null)
   const [cursor, setCursor] = useState(null)
@@ -444,14 +444,14 @@ function HistoryDrawer({ open, onClose, roster, actions, readOnly, onUndone }) {
   const aliveRef = useRef(true)
 
   const load = useCallback(async (nextCursor) => {
-    if (typeof actions?.userProfileHistory !== 'function') {
+    if (typeof profileApi?.userProfileHistory !== 'function') {
       setRows([])
       return
     }
     const ticket = ++latestRef.current
     try {
       setError('')
-      const page = await actions.userProfileHistory({ limit: 50, ...(nextCursor ? { cursor: nextCursor } : {}) })
+      const page = await profileApi.userProfileHistory({ limit: 50, ...(nextCursor ? { cursor: nextCursor } : {}) })
       if (!aliveRef.current || ticket !== latestRef.current) return
       const list = Array.isArray(page?.entries) ? page.entries : (Array.isArray(page?.rows) ? page.rows : [])
       setRows(prev => (nextCursor ? [...(prev ?? []), ...list] : list))
@@ -461,7 +461,7 @@ function HistoryDrawer({ open, onClose, roster, actions, readOnly, onUndone }) {
       setError(hostText(failure?.message ?? String(failure)))
       setRows(prev => prev ?? [])
     }
-  }, [actions])
+  }, [profileApi])
 
   useEffect(() => {
     aliveRef.current = true
@@ -478,11 +478,11 @@ function HistoryDrawer({ open, onClose, roster, actions, readOnly, onUndone }) {
 
   const undo = async (item) => {
     const journalId = item?.id ?? item?.journalId
-    if (!journalId || readOnly || undoingId || typeof actions?.userProfileUndo !== 'function') return
+    if (!journalId || readOnly || undoingId || typeof profileApi?.userProfileUndo !== 'function') return
     setUndoingId(journalId)
     setError('')
     try {
-      await actions.userProfileUndo(journalId)
+      await profileApi.userProfileUndo(journalId)
       await load()
       onUndone?.()
     } catch (failure) {
@@ -587,8 +587,8 @@ function resolveProfileActions(raw) {
   }
 }
 
-export function UserProfilePage({ roster, actions: rawActions, run, Section = SettingSection }) {
-  const actions = useMemo(() => resolveProfileActions(rawActions), [rawActions])
+export function UserProfilePage({ roster, actions, run, Section = SettingSection }) {
+  const profileApi = useMemo(() => resolveProfileActions(actions), [actions])
   const readOnly = Boolean(roster?.readOnly)
   const [entries, setEntries] = useState([])
   const [allTags, setAllTags] = useState([])
@@ -608,7 +608,7 @@ export function UserProfilePage({ roster, actions: rawActions, run, Section = Se
   const aliveRef = useRef(true)
 
   const refresh = useCallback(async ({ searchQuery = '', ns = 'all', tag = '' } = {}) => {
-    if (typeof actions?.userProfileList !== 'function') {
+    if (typeof profileApi?.userProfileList !== 'function') {
       setLoading(false)
       return
     }
@@ -618,7 +618,7 @@ export function UserProfilePage({ roster, actions: rawActions, run, Section = Se
       if (searchQuery.trim() !== '') params.query = searchQuery.trim()
       if (ns !== 'all') params.prefix = `${ns}.`
       if (tag !== '') params.tag = tag
-      const res = await actions.userProfileList(params)
+      const res = await profileApi.userProfileList(params)
       if (!aliveRef.current || ticket !== latestRef.current) return
       const list = Array.isArray(res?.entries) ? res.entries : []
       setError('')
@@ -647,7 +647,7 @@ export function UserProfilePage({ roster, actions: rawActions, run, Section = Se
       setError(hostText(failure?.message ?? String(failure)))
       setLoading(false)
     }
-  }, [actions])
+  }, [profileApi])
 
   useEffect(() => {
     aliveRef.current = true
@@ -671,8 +671,8 @@ export function UserProfilePage({ roster, actions: rawActions, run, Section = Se
   }, [refresh, query, selectedNs, selectedTag])
 
   const saveEntry = async (payload) => {
-    if (readOnly || typeof actions?.userProfileSet !== 'function') return false
-    const ok = await run(actions.userProfileSet(payload))
+    if (readOnly || typeof profileApi?.userProfileSet !== 'function') return false
+    const ok = await run(profileApi.userProfileSet(payload))
     if (ok) {
       setAdding(false)
       setEditingKey(null)
@@ -682,8 +682,8 @@ export function UserProfilePage({ roster, actions: rawActions, run, Section = Se
   }
 
   const quickToggle = async (entry, patch) => {
-    if (readOnly || typeof actions?.userProfileSet !== 'function') return
-    const ok = await run(actions.userProfileSet({
+    if (readOnly || typeof profileApi?.userProfileSet !== 'function') return
+    const ok = await run(profileApi.userProfileSet({
       key: entry.key,
       value: entry.value,
       kind: entry.kind,
@@ -697,10 +697,10 @@ export function UserProfilePage({ roster, actions: rawActions, run, Section = Se
   }
 
   const confirmDelete = async () => {
-    if (!deletingEntry || readOnly || deleteBusy || typeof actions?.userProfileDelete !== 'function') return
+    if (!deletingEntry || readOnly || deleteBusy || typeof profileApi?.userProfileDelete !== 'function') return
     setDeleteBusy(true)
     try {
-      const ok = await run(actions.userProfileDelete(deletingEntry.key, t('Deleted in Settings')))
+      const ok = await run(profileApi.userProfileDelete(deletingEntry.key, t('Deleted in Settings')))
       if (ok) {
         setDeletingEntry(null)
         reloadCurrent()
@@ -835,7 +835,7 @@ export function UserProfilePage({ roster, actions: rawActions, run, Section = Se
       open: historyOpen,
       onClose: () => setHistoryOpen(false),
       roster,
-      actions,
+      profileApi,
       readOnly,
       onUndone: reloadCurrent,
     }),

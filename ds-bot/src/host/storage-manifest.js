@@ -272,6 +272,21 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyTier: 'host',
     privacyShared: true,
   }),
+  entry({
+    name: 'dsh-remote-auth.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/phone.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Mode 0600 temp+chmod+replaceFile holding official DSH Remote host OAuth access/refresh tokens; isolated from phone.json and secrets.json and fenced from Bots.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'unambiguous',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
 
   // --- Code Mode scheduled tasks ---
   entry({

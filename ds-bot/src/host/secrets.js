@@ -16,6 +16,7 @@ import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile
 import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js'
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
 import { createSecretResolver } from './secret-providers/resolver.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import { serviceOf } from './services.js'
 import { executionRoomId } from './threads.js'
 import { replaceFile, syncDir, syncDirRequired, writeFileFlushed } from './files.js'
@@ -554,12 +555,30 @@ export function install(rt) {
     }
     return [...out]
   }
-  const retireAccountCredentials = (accountList) => {
-    for (const { name, value } of collectAccountRedactions(accountList)) {
-      if (typeof value === 'string' && value.length >= MIN_VALUE) {
-        retiredAccountRedactions.set(value, name)
+  const MAX_RETIRED_ACCOUNT_REDACTIONS = 2048
+  const retireAccountCredentials = (previousList, nextList) => {
+    const prevEntries = collectAccountRedactions(previousList)
+    const nextEntries = nextList === undefined ? [] : collectAccountRedactions(nextList)
+    const nextValues = new Set(nextEntries.map(e => e.value))
+    const prevValues = new Set(prevEntries.map(e => e.value))
+    let changed = prevValues.size !== nextValues.size
+    if (!changed) {
+      for (const value of prevValues) {
+        if (!nextValues.has(value)) { changed = true; break }
       }
     }
+    for (const { name, value } of prevEntries) {
+      if (typeof value === 'string' && value.length >= MIN_VALUE && !nextValues.has(value)) {
+        if (retiredAccountRedactions.has(value)) retiredAccountRedactions.delete(value)
+        retiredAccountRedactions.set(value, name)
+        while (retiredAccountRedactions.size > MAX_RETIRED_ACCOUNT_REDACTIONS) {
+          const oldest = retiredAccountRedactions.keys().next().value
+          if (oldest === undefined) break
+          retiredAccountRedactions.delete(oldest)
+        }
+      }
+    }
+    return changed
   }
   const rebuildRedactor = () => {
     pruneExpiredEphemeral()
@@ -2922,6 +2941,7 @@ export function install(rt) {
     return llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: fresh, ...(system !== undefined ? { system } : {}) }))
   }
   ctx.on('llm/stream', function vaultStream(options, next) {
+    if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || rewritten.has(options.messages)) return next()
     const id = rt.originalSessionId?.(options) ?? options.sessionId
     const stream = llmInput(options, next)
     if (!isGroupSession(id)) return stream
@@ -3119,7 +3139,6 @@ export function install(rt) {
   const containsVaultPlaintext = (input, seen = new WeakSet()) => {
     if (loaded === null || shouldReload()) {
       readSecretsSync({ declare: false })
-      loaded = Promise.resolve()
     }
     if (store.locked || blocked !== undefined) return false
     if (typeof input === 'string') return containsVaultPlaintextString(input)
@@ -3134,9 +3153,9 @@ export function install(rt) {
     getAccounts: () => structuredClone(accounts),
     setAccounts: (next) => {
       if (!Array.isArray(next)) throw new TypeError('accounts must be an array')
-      retireAccountCredentials(accounts)
+      const credsChanged = retireAccountCredentials(accounts, next)
       accounts = structuredClone(next)
-      rebuildRedactor()
+      if (credsChanged) rebuildRedactor()
     },
     getSignupRules: () => structuredClone(accountSignupRules),
     setSignupRules: (next) => {

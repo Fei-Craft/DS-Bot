@@ -113,7 +113,7 @@ function Team({ roster, actions, onNavigate }) {
   const room = bots.length + 1 > TEAM_SLOTS
   const shown = room ? bots.slice(0, TEAM_SLOTS - 2) : bots
   const main = new Set(roster.mainBotIds ?? [])
-  return h('section', { className: 'bt-ov-section' },
+  return h('section', { className: 'bt-ov-section', 'data-tour': 'ov-team' },
     h('div', { className: 'bt-ov-head' },
       h('h3', null, t('Team')),
       h('button', { type: 'button', className: 'bt-ov-link', onClick: () => navigate('bots') },
@@ -178,7 +178,7 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
   const theme = themes[prefs.theme] ?? themes.deepseek
   const peak = week ? Math.max(1, ...week.days) : 1
 
-  return h('section', { className: 'bt-ov-tiles', 'aria-label': t('Overview') },
+  return h('section', { className: 'bt-ov-tiles', 'data-tour': 'ov-tiles', 'aria-label': t('Overview') },
     h(Tile, { icon: icons.models, title: t('Models'), onOpen: () => navigate(hasProviders ? 'models' : 'bot-models'), value: usable.length, unit: t('models') },
       providers.slice(0, 3).map(name => h(Chip, { key: name }, name)),
       keyless.map(name => h(Chip, { key: `k:${name}`, tone: 'warn' }, name)),
@@ -214,7 +214,7 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
 
 // Phone width: the page list, as rows under the team.
 function HomeList({ groups, icons, status, onOpen }) {
-  return h('nav', { className: 'bt-ov-list', 'aria-label': t('Settings pages') },
+  return h('nav', { className: 'bt-ov-list', 'data-tour': 'ov-list', 'aria-label': t('Settings pages') },
     groups.map(list => h('div', { key: list.key, className: 'bt-ov-list-card' },
       list.items.map(item => h('button', { key: item.key, type: 'button', className: 'bt-ov-list-row', onClick: () => onOpen(item) },
         h('span', { className: 'bt-ov-list-icon', 'data-group': item.key }, item.icon ?? h(icons[item.iconKey] ?? icons.general)),

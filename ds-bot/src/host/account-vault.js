@@ -860,8 +860,13 @@ export function install(rt) {
         }
         return { ok: false, code: 'totp_error', message: 'Could not compute a TOTP code for this account.' }
       }
-      // Re-verify abort, vault lock/block state, account access/status, and origin binding
-      // after the rollover sleep so credentials are never returned after revocation or lock.
+      // Re-verify abort, vault lock/block state, account access/status, origin binding,
+      // and TOTP configuration after the rollover sleep so credentials are never returned
+      // stale after revocation, rotation, or lock.
+      if (signal?.aborted) {
+        return { ok: false, code: 'aborted', message: 'TOTP computation was cancelled.' }
+      }
+      await st.load()
       if (signal?.aborted) {
         return { ok: false, code: 'aborted', message: 'TOTP computation was cancelled.' }
       }
@@ -884,8 +889,21 @@ export function install(rt) {
           message: 'Current page origin or frame origin does not match the domains bound to this account.',
         }
       }
-      if (typeof latestAccount.credentials?.totp?.secret !== 'string' || latestAccount.credentials.totp.secret.length === 0) {
+      const latestTotp = latestAccount.credentials?.totp
+      if (typeof latestTotp?.secret !== 'string' || latestTotp.secret.length === 0) {
         return { ok: false, code: 'missing_credential', message: 'No TOTP authenticator is configured on this account.' }
+      }
+      if (
+        latestTotp.secret !== creds.totp.secret
+        || (latestTotp.algorithm ?? 'SHA1') !== (creds.totp.algorithm ?? 'SHA1')
+        || (latestTotp.digits ?? 6) !== (creds.totp.digits ?? 6)
+        || (latestTotp.period ?? 30) !== (creds.totp.period ?? 30)
+      ) {
+        try {
+          value = generateTotp(latestTotp).code
+        } catch {
+          return { ok: false, code: 'totp_error', message: 'Could not compute a TOTP code for this account.' }
+        }
       }
     } else if (field === 'recovery_code') {
       if (signal?.aborted) {
@@ -1310,8 +1328,8 @@ export function install(rt) {
         if (existing.status === 'disabled') {
           return `Account "${accountId}" is disabled.`
         }
-        if (existing.owner === 'user' && existing.credentials?.totp?.secret) {
-          return 'This user-owned account already has TOTP configured. Only the user can replace it in Settings → Secrets.'
+        if (existing.owner !== 'agent') {
+          return 'Only agent-owned accounts can capture TOTP automatically. Configure 2FA for user-owned accounts in Settings → Secrets.'
         }
         if (typeof rt.browserCaptureTotp !== 'function') {
           return 'Browser 2FA capture is unavailable in this runtime.'
@@ -1355,8 +1373,8 @@ export function install(rt) {
             if (current.status === 'disabled') {
               throw codedError('bot/refused', `Account "${accountId}" is disabled.`)
             }
-            if (current.owner === 'user' && current.credentials?.totp?.secret) {
-              throw codedError('bot/refused', 'This user-owned account already has TOTP configured. Only the user can replace it in Settings → Secrets.')
+            if (current.owner !== 'agent') {
+              throw codedError('bot/refused', 'Only agent-owned accounts can capture TOTP automatically. Configure 2FA for user-owned accounts in Settings → Secrets.')
             }
             if (typeof captured.pageOrigin !== 'string' || !originMatchesAccount(captured.pageOrigin, current.origins)) {
               throw codedError('bot/refused', 'Current browser page origin does not match the origins bound to this account; refusing to bind TOTP.')
@@ -1394,8 +1412,8 @@ export function install(rt) {
         if (existing.status === 'disabled') {
           return `Account "${accountId}" is disabled.`
         }
-        if (existing.owner === 'user' && Array.isArray(existing.credentials?.recoveryCodes) && existing.credentials.recoveryCodes.length > 0) {
-          return 'This user-owned account already has recovery codes stored. Only the user can replace them in Settings → Secrets.'
+        if (existing.owner !== 'agent') {
+          return 'Only agent-owned accounts can capture recovery codes automatically. Manage recovery codes for user-owned accounts in Settings → Secrets.'
         }
         if (typeof rt.browserCaptureRecovery !== 'function') {
           return 'Browser recovery code capture is unavailable in this runtime.'
@@ -1442,8 +1460,8 @@ export function install(rt) {
             if (current.status === 'disabled') {
               throw codedError('bot/refused', `Account "${accountId}" is disabled.`)
             }
-            if (current.owner === 'user' && Array.isArray(current.credentials?.recoveryCodes) && current.credentials.recoveryCodes.length > 0) {
-              throw codedError('bot/refused', 'This user-owned account already has recovery codes stored. Only the user can replace them in Settings → Secrets.')
+            if (current.owner !== 'agent') {
+              throw codedError('bot/refused', 'Only agent-owned accounts can capture recovery codes automatically. Manage recovery codes for user-owned accounts in Settings → Secrets.')
             }
             if (typeof captured.pageOrigin !== 'string' || !originMatchesAccount(captured.pageOrigin, current.origins)) {
               throw codedError('bot/refused', 'Current browser page origin does not match the origins bound to this account; refusing to save recovery codes.')
@@ -1558,7 +1576,12 @@ export function install(rt) {
       const rawParent = typeof body.parentAccountId === 'string' ? body.parentAccountId.trim() : ''
       const parentAccountId = rawParent === '' ? null : rawParent
       const status = cleanStatus(body.status, 'active')
-      const scope = body.scope === undefined ? 'all' : cleanScope(body.scope)
+      const createdBy = owner === 'user' ? null : (typeof body.createdBy === 'string' && body.createdBy.trim() !== '' ? body.createdBy.trim() : null)
+      const draftOwner = { owner, createdBy }
+      const defaultScope = isPrivateBotAccount(draftOwner) ? [createdBy] : 'all'
+      const scope = body.scope === undefined
+        ? defaultScope
+        : cleanScope(body.scope, { existing: draftOwner })
 
       let password
       if (body.generatePassword === true || (body.generatePassword && typeof body.generatePassword === 'object')) {
@@ -1602,7 +1625,7 @@ export function install(rt) {
           owner,
           scope,
           status,
-          createdBy: owner === 'user' ? null : (typeof body.createdBy === 'string' ? body.createdBy : null),
+          createdBy,
           createdAt: now,
           updatedAt: now,
           credentials,

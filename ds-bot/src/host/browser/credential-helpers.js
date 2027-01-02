@@ -192,14 +192,20 @@ export function inspectCredentialTarget(el, { field }) {
       }
     }
     if (field === 'recovery_code' || field === 'totp') {
-      const attrsText = [
-        el.getAttribute('autocomplete') ?? '',
+      const structAttrsText = [
         el.getAttribute('name') ?? '',
         el.getAttribute('id') ?? '',
+        el.getAttribute('data-testid') ?? '',
+      ].join(' ')
+      const hintAttrsText = [
         el.getAttribute('placeholder') ?? '',
         el.getAttribute('aria-label') ?? '',
         el.getAttribute('title') ?? '',
-        el.getAttribute('data-testid') ?? '',
+      ].join(' ')
+      const attrsText = [
+        el.getAttribute('autocomplete') ?? '',
+        structAttrsText,
+        hintAttrsText,
       ].join(' ')
       let labelText = ''
       if (el.labels) {
@@ -247,8 +253,8 @@ export function inspectCredentialTarget(el, { field }) {
           || explicitRecoveryRe.test(labelText)
         const hasGenericCode = (genericCodeRe.test(attrsText) || genericCodeRe.test(labelText))
           && !nonAuthFormRe.test(formText)
-        const isNonAuthInput = nonAuthAttrRe.test(attrsText)
-          || (!hasExplicitRecovery && nonAuthLabelRe.test(labelText))
+        const isNonAuthInput = nonAuthAttrRe.test(structAttrsText)
+          || (!hasExplicitRecovery && (nonAuthLabelRe.test(hintAttrsText) || nonAuthLabelRe.test(labelText)))
         const hasRecoverySemantics = !isNonAuthInput && (hasExplicitRecovery || hasGenericCode)
         if (!hasRecoverySemantics) {
           return {
@@ -289,8 +295,8 @@ export function inspectCredentialTarget(el, { field }) {
           || explicitOtpRe.test(labelText)
         const hasGenericOtp = (genericOtpRe.test(attrsText) || genericOtpRe.test(labelText))
           && !nonAuthFormRe.test(formText)
-        const isNonAuthInput = nonAuthAttrRe.test(attrsText)
-          || (!hasExplicitOtp && nonAuthLabelRe.test(labelText))
+        const isNonAuthInput = nonAuthAttrRe.test(structAttrsText)
+          || (!hasExplicitOtp && (nonAuthLabelRe.test(hintAttrsText) || nonAuthLabelRe.test(labelText)))
         const hasOtpSemantics = !isNonAuthInput && (
           hasExplicitOtp
           || hasGenericOtp
@@ -339,12 +345,27 @@ export function parseOtpauthTotpUri(rawUri) {
   if (!issuer && label.includes(':')) {
     issuer = label.split(':')[0].trim()
   }
-  const rawAlgo = (parsed.searchParams.get('algorithm') ?? 'SHA1').trim().toUpperCase()
-  const algorithm = rawAlgo === 'SHA256' || rawAlgo === 'SHA512' ? rawAlgo : 'SHA1'
-  const rawDigits = Number(parsed.searchParams.get('digits'))
-  const digits = rawDigits === 8 ? 8 : 6
-  const rawPeriod = Number(parsed.searchParams.get('period'))
-  const period = Number.isInteger(rawPeriod) && rawPeriod >= 5 && rawPeriod <= 300 ? rawPeriod : 30
+  const rawAlgoParam = parsed.searchParams.get('algorithm')
+  let algorithm = 'SHA1'
+  if (rawAlgoParam !== null && rawAlgoParam.trim() !== '') {
+    const normalizedAlgo = rawAlgoParam.trim().toUpperCase().replace(/^HMAC-?/i, '').replace(/-/g, '')
+    if (normalizedAlgo !== 'SHA1' && normalizedAlgo !== 'SHA256' && normalizedAlgo !== 'SHA512') return null
+    algorithm = normalizedAlgo
+  }
+  const rawDigitsParam = parsed.searchParams.get('digits')
+  let digits = 6
+  if (rawDigitsParam !== null && rawDigitsParam.trim() !== '') {
+    const parsedDigits = Number(rawDigitsParam.trim())
+    if (parsedDigits !== 6 && parsedDigits !== 8) return null
+    digits = parsedDigits
+  }
+  const rawPeriodParam = parsed.searchParams.get('period')
+  let period = 30
+  if (rawPeriodParam !== null && rawPeriodParam.trim() !== '') {
+    const parsedPeriod = Number(rawPeriodParam.trim())
+    if (!Number.isInteger(parsedPeriod) || parsedPeriod < 5 || parsedPeriod > 300) return null
+    period = parsedPeriod
+  }
 
   return {
     otpauthUri: uri,

@@ -856,7 +856,23 @@ test('capture_totp and capture_recovery reject mismatched frameOrigin and enforc
     scope: ['b2'],
     generatePassword: true,
   })
-  const accountId = userAcc.value.account.id
+  const userAccountId = userAcc.value.account.id
+  let captureCalls = 0
+  bench.rt.browserCaptureTotp = async () => { captureCalls += 1; return { ok: true } }
+  bench.rt.browserCaptureRecovery = async () => { captureCalls += 1; return { ok: true, codes: ['A-1111'] } }
+  assert.match(await bench.tool({ action: 'capture_totp', accountId: userAccountId }, 'b2'), /Only agent-owned accounts/i)
+  assert.match(await bench.tool({ action: 'capture_recovery', accountId: userAccountId }, 'b2'), /Only agent-owned accounts/i)
+  assert.equal(captureCalls, 0, 'user-owned accounts refuse capture_totp/capture_recovery before touching browser')
+
+  const agentAcc = await bench.callVault('vault-account-create', {
+    label: 'AgentOwned',
+    origins: ['secure.example.com'],
+    identifier: 'bot@secure.example.com',
+    owner: 'agent',
+    scope: ['b2'],
+    generatePassword: true,
+  })
+  const accountId = agentAcc.value.account.id
   const b32Attacker = ['ORSXG5A', 'ON2XEZL', 'UNFXGOI'].join('')
   const b32Legit = ['JBSWY3DP', 'EHPK3PXP'].join('')
 
@@ -911,11 +927,12 @@ test('capture_totp and capture_recovery reject mismatched frameOrigin and enforc
   assert.match(badFrameRec, /frame origin does not match/i)
   assert.equal((await bench.callVault('vault-accounts-list')).value.accounts.find(a => a.id === accountId).hasRecoveryCodes, false)
 
-  // 2) TOCTOU: user configures TOTP on user-owned account while capture_totp is in flight -> refused without overwrite.
+  // 2) TOCTOU: account gets disabled while capture_totp is in flight -> refused without overwrite.
   bench.rt.browserCaptureTotp = async () => {
     await bench.callVault('vault-account-update', {
       id: accountId,
       totpUri: `otpauth://totp/Secure:alice?secret=${b32Legit}`,
+      status: 'disabled',
     })
     return {
       ok: true,
@@ -926,9 +943,12 @@ test('capture_totp and capture_recovery reject mismatched frameOrigin and enforc
     }
   }
   const racedTotp = await bench.tool({ action: 'capture_totp', accountId }, 'b2')
-  assert.match(racedTotp, /already has TOTP configured/i)
+  assert.match(racedTotp, /disabled/i)
   assert.equal(bench.rt.containsVaultPlaintext(b32Attacker), false)
   assert.equal(bench.rt.containsVaultPlaintext(b32Legit), true)
+
+  // Re-enable before testing recovery TOCTOU.
+  await bench.callVault('vault-account-update', { id: accountId, status: 'active' })
 
   // 3) TOCTOU: account gets disabled while capture_recovery is in flight -> refused without saving.
   bench.rt.browserCaptureRecovery = async () => {
@@ -1206,6 +1226,7 @@ test('capture_totp and capture_recovery abort cleanly when exec.signal cancels d
     label: 'Cancel 2FA App',
     origins: ['cancel2fa.example.com'],
     identifier: 'u@example.com',
+    owner: 'agent',
     scope: ['b2'],
   })
   assert.equal(created.ok, true)

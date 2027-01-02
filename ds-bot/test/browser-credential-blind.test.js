@@ -1813,3 +1813,54 @@ test('extractTotpFromText rejects ordinary ALL-CAPS words and grouped phrases wi
     assert.deepEqual(extractTotpFromText(paddedAlpha, { strict }), { kind: 'text', secret: paddedAlpha })
   }
 })
+
+test('P1/P2 defenses: inspectCredentialTarget allows explicit OTP/recovery inputs with phone/email hint prose and parseOtpauthTotpUri rejects unsupported params', () => {
+  const fakeEl = (attrs) => ({
+    nodeType: 1,
+    tagName: 'INPUT',
+    type: attrs.type ?? 'text',
+    isContentEditable: false,
+    disabled: false,
+    readOnly: false,
+    getAttribute: name => (Object.hasOwn(attrs, name) ? attrs[name] : null),
+    closest: () => null,
+    ownerDocument: { defaultView: { origin: 'https://example.test', location: { href: 'https://example.test/2fa' } } },
+  })
+
+  // Explicit OTP/recovery fields whose placeholder/aria-label mentions phone/mobile/email/手机 must be allowed.
+  assert.equal(inspectCredentialTarget(fakeEl({
+    type: 'text',
+    autocomplete: 'one-time-code',
+    name: 'totp',
+    placeholder: 'Enter 6-digit code from your phone',
+  }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl({
+    type: 'text',
+    autocomplete: 'one-time-code',
+    'aria-label': '输入手机验证器动态码',
+  }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl({
+    type: 'text',
+    name: 'recovery_code',
+    placeholder: 'Enter backup code sent to your email or phone',
+  }), { field: 'recovery_code' }).ok, true)
+
+  // Structural non-auth attrs (name="phone", id="promo-code") still fail closed even if placeholder says OTP.
+  assert.equal(inspectCredentialTarget(fakeEl({
+    type: 'text',
+    autocomplete: 'one-time-code',
+    name: 'phone',
+    placeholder: 'Enter 6-digit code',
+  }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl({
+    type: 'text',
+    name: 'coupon_code',
+    placeholder: 'Enter promo code',
+  }), { field: 'recovery_code' }).ok, false)
+
+  // parseOtpauthTotpUri rejects unsupported algorithm/digits/period instead of coercing.
+  assert.equal(parseOtpauthTotpUri(`otpauth://totp/App:u?secret=${TEST_B32_SEED}&algorithm=SHA384`), null)
+  assert.equal(parseOtpauthTotpUri(`otpauth://totp/App:u?secret=${TEST_B32_SEED}&digits=7`), null)
+  assert.equal(parseOtpauthTotpUri(`otpauth://totp/App:u?secret=${TEST_B32_SEED}&period=600`), null)
+  assert.equal(parseOtpauthTotpUri(`otpauth://totp/App:u?secret=${TEST_B32_SEED}&algorithm=SHA256&digits=8&period=60`)?.digits, 8)
+})
