@@ -2105,6 +2105,7 @@ export function install(rt) {
       ...(room.parts ?? []).map(segment => segment?.sessionId),
       ...Object.values(room.sessions ?? {}),
       ...Object.values(room.segments ?? {}).flat().map(segment => segment?.sessionId),
+      ...(room.pendingMemberArchives ?? []).map(entry => entry.sessionId),
       ...(Array.isArray(room.pendingArchiveSessions) ? room.pendingArchiveSessions : []),
     ].filter(sessionId => typeof sessionId === 'string' && sessionId !== '')
     const rememberedSids = rememberDeleteRoomSessions(room.id, collectCurrentRoomSessionIds())

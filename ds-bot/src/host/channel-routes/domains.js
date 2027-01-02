@@ -68,7 +68,7 @@ export function capabilityRoutes(rt) {
 }
 
 export function scheduleRoutes(rt) {
-  const names = ['schedules', 'schedule-enable', 'schedule-create', 'schedule-delete', 'schedule-pause']
+  const names = ['schedules', 'schedule-enable', 'schedule-create', 'schedule-edit', 'schedule-delete', 'schedule-pause']
   const readOnly = new Set(['schedules'])
   return Object.fromEntries(names.map(endpoint => [
     endpoint,

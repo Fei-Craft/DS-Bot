@@ -567,7 +567,7 @@ export function install(rt) {
     // `sessionId` is the group's own Session's current part, `ownParts` its earlier
     // ones; `parts` the members' hidden group Sessions and their earlier segments,
     // for usage.
-    rooms: Object.values(state.rooms).map(({ log, seen, seenGaps, cleanFloor, cleanFloorGaps, paused, forDuty, sessions, segments, parts: ownParts, ...room }) => {
+    rooms: Object.values(state.rooms).map(({ log, seen, seenGaps, cleanFloor, cleanFloorGaps, paused, forDuty, sessions, segments, pendingMemberArchives: _pending, parts: ownParts, ...room }) => {
       const archived = [...Object.values(segments ?? {}).flat(), ...(ownParts ?? [])]
       const workers = rt.publicWorkersOf?.(undefined, room.id) ?? []
       const parts = [...Object.values(sessions ?? {}), ...archived.map(segment => segment.sessionId)]
