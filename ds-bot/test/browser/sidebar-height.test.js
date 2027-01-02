@@ -70,17 +70,18 @@ test('short sidebars scroll to other conversations while normal-height sidebars 
         assert.equal(await group.getAttribute('data-opened'), 'true', `${layout}@${height}`)
       }
       if (layout === 'rail') {
-        // Regression for the 501px-537px band where 56px tall-rail buttons used to
-        // activate above the whole-column scroll fallback and crush .bt-list to 0,
-        // and for desktop-width rails (1000x520) where Main Bot must stay pinned.
+        // Regression for the 481px-540px and 640px bands where fixed rail chrome +
+        // .bt-list min-height used to overflow .bt-side or crush .bt-list to 0.
+        const sidebar = page.locator('.bt-side')
         for (const [viewWidth, height] of [
-          [560, 501], [560, 520], [560, 537], [560, 540], [560, 541], [560, 639], [560, 640],
-          [1000, 520], [1000, 540],
+          [560, 481], [560, 500], [560, 501], [560, 520], [560, 537], [560, 540], [560, 541], [560, 639], [560, 640], [560, 679], [560, 680],
+          [1000, 481], [1000, 520], [1000, 540],
         ]) {
           await page.setViewportSize({ width: viewWidth, height })
           await page.setContent(fixture(layout, { updateButton: true }))
           const box = await list.boundingBox()
-          assert.ok(box && box.height >= 50, `rail@${viewWidth}x${height} keeps a usable Bot list (${box?.height}px)`)
+          assert.ok(box && box.height >= 48, `rail@${viewWidth}x${height} keeps a usable Bot list (${box?.height}px)`)
+          assert.equal(await sidebar.evaluate(node => node.scrollHeight <= node.clientHeight), true, `rail@${viewWidth}x${height} never overflows .bt-side`)
           const before = await primary.boundingBox()
           assert.ok(await list.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop }), `rail@${viewWidth}x${height} scrolls .bt-list`)
           assert.deepEqual(await primary.boundingBox(), before, `rail@${viewWidth}x${height} keeps Main Bot pinned`)

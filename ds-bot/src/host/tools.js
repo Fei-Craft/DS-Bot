@@ -1730,12 +1730,12 @@ export function install(rt) {
         const instructionsBefore = bot.instructions
         const workDirBefore = bot.workDir
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
-        const sectionNote = section !== undefined && bot.id === state.mainBotIds[0]
-          ? 'Skipped the sidebar section change: the first Main Bot is always pinned above the sidebar list and is not in any section.'
-          : ''
+        const skippedSectionNote = 'Skipped the sidebar section change: the first Main Bot is always pinned above the sidebar list and is not in any section.'
+        let sectionNote = section !== undefined && bot.id === state.mainBotIds[0] ? skippedSectionNote : ''
         const patch = { name: newName, role, instructions, duty, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined || sectionNote ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }
         if (sectionNote && Object.values(patch).every(value => value === undefined)) return sectionNote
         const next = await rt.updateBot(bot.id, patch, self, exec.agent?.id)
+        if (!sectionNote && section !== undefined && next.id === state.mainBotIds[0]) sectionNote = skippedSectionNote
         const extras = extraDirs === undefined ? '' : extraDirs.length === 0 ? (bot.id === caller.id ? ' You have no extra folders now.' : ' It has no extra folders now.') : ` ${bot.id === caller.id ? 'You' : 'It'} also work${bot.id === caller.id ? '' : 's'} in ${extraDirs.join(', ')}.`
         const cares = duty === undefined ? '' : next.duty?.on === true
           ? next.id === caller.id ? ' You take care of this by yourself from now on, and start right after this turn. Tell the user in one line, and do nothing for it yet.' : ' It takes care of this by itself from now on, and is starting.'

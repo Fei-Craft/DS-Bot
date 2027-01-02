@@ -82,7 +82,7 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side-top .bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-side-top .bt-round svg{width:16px;height:16px}
 @property --bt-sb-alpha{syntax:'<number>';inherits:true;initial-value:0}
-.bt-list{position:relative;display:flex;flex-direction:column;gap:3px;overflow-y:auto;overflow-anchor:none;padding-bottom:8px;min-height:96px;flex:1 1 0%}
+.bt-list{position:relative;display:flex;flex-direction:column;gap:3px;overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;box-sizing:border-box;padding-bottom:8px;min-height:96px;flex:1 1 0%}
 /* Chromium ignores ::-webkit-scrollbar when scrollbar-width or scrollbar-color (inherited) is non-auto. */
 .bt-side:not(.bt-rail)>.bt-list{margin-right:-12px;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto;--bt-sb-alpha:0;transition:--bt-sb-alpha .32s ease}
 .bt-side:not(.bt-rail)>.bt-list[data-scrolling]{--bt-sb-alpha:.22;transition-duration:.08s}
@@ -142,7 +142,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-rail{align-items:center;gap:6px;padding:0}
 .bt-rail .bt-row{justify-content:center;width:56px;height:56px;min-height:56px;padding:0;border-radius:16px;--bt-q-top:1px}
 .bt-rail-top{flex:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding-bottom:8px}
-@media (max-width:600px) and (min-height:640px){
+@media (max-width:600px) and (min-height:680px){
 .bt-rail-top .bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account),.bt-leftcol-foot-rail .bt-you{width:56px;height:56px;flex:none}
 .bt-rail-top>.bt-round svg,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account) svg{width:22px;height:22px}
 }
@@ -153,7 +153,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
    between avatar edges, the open list's 19px (8px padding + 3px gap + 8px). */
 /* No scrollbar on the rail: its gutter pushed every avatar off the axis the
    buttons above and below sit on. */
-.bt-rail .bt-list{align-self:stretch;align-items:center;gap:8px;scrollbar-width:none}
+.bt-rail .bt-list{align-self:stretch;align-items:center;gap:8px;min-height:48px;scrollbar-width:none}
 .bt-rail .bt-list::-webkit-scrollbar{display:none}
 /* The rail's list spans the whole column: the badges and dots that sit on a row's
    edge need room beside the 56px rows, or the list scrolls sideways. */
@@ -162,12 +162,16 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 /* One quiet style for every rail button: the avatars are the rail's subject. */
 .bt-rail-top>.bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account){border:0;background:transparent;color:var(--bt-ink-2)}
 .bt-rail-top>.bt-round:hover,.bt-leftcol-foot-rail>.bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
-/* Short sidebars scroll as a whole below 480px; above 480px compact 36px controls
-   leave room for an inner scrolling .bt-list so the Main Bot stays pinned (including
-   desktop-width rails in the 501-540px band). The 56px tall-rail buttons only turn
-   on at 640px, well past the point where fixed chrome would crush .bt-list. */
+/* Short sidebars scroll as a whole at or below 480px; above 480px compact 36px
+   controls and a 48px rail list floor keep .bt-side from overflowing so the Main
+   Bot stays pinned (including 481-540px and coarse-pointer rails). The 56px
+   tall-rail buttons only turn on at 680px, past the full chrome + list floor. */
 @media (max-height:480px){
 .bt-leftcol>.bt-side>.bt-list{flex:none;overflow:visible}
+.bt-leftcol:not([data-left=rail])>.bt-side{scrollbar-width:auto;scrollbar-color:auto}
+.bt-leftcol:not([data-left=rail])>.bt-side::-webkit-scrollbar{display:block;width:12px}
+.bt-leftcol:not([data-left=rail])>.bt-side::-webkit-scrollbar-track{background:transparent}
+.bt-leftcol:not([data-left=rail])>.bt-side::-webkit-scrollbar-thumb{border:4px solid transparent;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) 22%,transparent) padding-box}
 }
 /* A drag that crosses the rail's snap line rides the spring to its target: the
    content is pinned at the target size so only the column's edge moves. */

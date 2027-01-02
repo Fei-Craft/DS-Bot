@@ -650,7 +650,7 @@ test('rail control enlargement leaves short screens compact and keeps 501-540px 
   }
   visit(document.querySelector('style').sheet.cssRules)
   assert.equal(queries.length, 1)
-  assert.ok(queries[0].some(query => /max-width:\s*600px/.test(query) && /min-height:\s*640px/.test(query)))
+  assert.ok(queries[0].some(query => /max-width:\s*600px/.test(query) && /min-height:\s*680px/.test(query)))
   assert.equal(wholeScrollQueries.length, 1)
   assert.ok(wholeScrollQueries[0].some(query => /max-height:\s*480px/.test(query)))
 })
