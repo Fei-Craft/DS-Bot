@@ -88,12 +88,18 @@ export function browserRoutes(rt, ch) {
         if (!rt.botOf(botId)) throw ch.fail('Unknown Bot', 'bot/not-found')
         const sessionId = rt.chatOf(botId)
         if (sessionId) {
+          rt.cancelPartWork?.(sessionId)
           const turn = rt.live.get(sessionId)?.turn
           const running = turn !== undefined && turn !== rt.effortReplayTurn?.(sessionId)
           const stoppedReplay = rt.cancelEffortReplay?.(sessionId)
           if (running) {
             const agent = await rt.resolveAgent(sessionId)
-            agent.cancel({ kind: 'user' })
+            const entry = rt.live.get(sessionId)
+            if (entry?.turn === turn) {
+              rt.cancelPartWork?.(sessionId)
+              const keepInbox = entry.stoppedSwitchExchanges !== undefined
+              agent.cancel({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
+            }
           }
           await stoppedReplay
         }

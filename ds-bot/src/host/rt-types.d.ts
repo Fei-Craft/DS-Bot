@@ -256,6 +256,10 @@ export interface HostRuntime {
   cancelIdleCompaction: any
   /** @owner src/host/tasks.js */
   cancelMemberTasks: any
+  /** @owner src/host/parts.js */
+  cancelPartSwitch: any
+  /** @owner src/host/parts.js */
+  cancelPartWork: any
   /** @owner src/host/secrets.js */
   cancelStoppedGroupSecretRequests: any
   /** @owner src/host/handoffs.js */
@@ -456,6 +460,8 @@ export interface HostRuntime {
   consumeEmptyTaskWake: any
   /** @owner src/host/capabilities.js */
   consumeFeaturePackDelta: any
+  /** @owner src/host/parts.js */
+  contextCheckJobs: any
   /** @owner src/host/context-runtime.js */
   contextRuntime: any
   /** @owner src/host/coordination-db.js */
@@ -684,6 +690,8 @@ export interface HostRuntime {
   findRooms: any
   /** @owner src/host/groups.js */
   finishLateRoomExchange: any
+  /** @owner src/host/groups.js */
+  finishStoppedRoomMember: any
   /** @owner src/host/session-lifecycle.js */
   flushDeferredSessionRelease: any
   /** @owner src/host/tools.js */
@@ -956,6 +964,8 @@ export interface HostRuntime {
   installed: any
   /** @owner index.js */
   installMs: any
+  /** @owner src/host/parts.js */
+  inTurnPartSwitch: any
   /** @owner src/host/feed.js */
   invalidateFeedReplay: any
   /** @owner src/host/store.js */
@@ -1396,6 +1406,8 @@ export interface HostRuntime {
   ownsWork: any
   /** @owner src/host/threads.js */
   parseLogicalAddress: any
+  /** @owner src/host/parts.js */
+  partActivityOf: any
   /** @owner src/host/chat-index.js */
   partIndex: any
   /** @owner src/host/parts.js */
@@ -1930,6 +1942,8 @@ export interface HostRuntime {
   setRoomTodoDone: any
   /** @owner src/host/folders.js */
   setTeamWorkspace: any
+  /** @owner src/host/turns.js */
+  settleCancelledPartSwitch: any
   /** @owner src/host/turns.js */
   settleEffortReplay: any
   /** @owner src/host/issue-report.js */

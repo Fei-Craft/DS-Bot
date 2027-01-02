@@ -164,8 +164,8 @@ async function start({ fail = {}, services = {}, home: reuse, state: seed = TEAM
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
   const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: agentOf(sessionId), name, callId: 'c1' })
-  const preStep = (sessionId, messages = [], step = 1) => ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))(
-    { agent: agentOf(sessionId), messages, step, signal: AbortSignal.timeout(60_000) }, async () => 'next')
+  const preStep = (sessionId, messages = [], step = 1, signal = AbortSignal.timeout(60_000)) => ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))(
+    { agent: agentOf(sessionId), messages, step, signal }, async () => 'next')
   // A Session event as DSH emits it, on the Session the test's Agent holds.
   let seq = 0
   const emit = (sessionId, type, data) => {
@@ -1535,6 +1535,29 @@ test('archiveSession waits even when agent/pre-step is still suspended in guardT
   assert.equal(delivered.length, 1, 'late message claimed before forward() started must reach successor')
 })
 
+test('Stop during the retiring part guard forwards only late user input (#3384, #4875)', async (t) => {
+  const host = await start({ services })
+  t.after(host.stop)
+  const late = said('late', 'late user input', 'ex-late')
+  const relay = { ...said('relay', 'stopped relay'), source: { kind: 'bot', role: 'room', exchangeId: 'ex-stop' } }
+  const stop = new AbortController()
+  host.rt.guardTaskInputPreStep = async ({ signal }) => {
+    if (signal === stop.signal) stop.abort({ kind: 'user' })
+  }
+  const move = host.rt.moveSchedules
+  host.rt.moveSchedules = async (...args) => {
+    const result = await move?.(...args)
+    await host.preStep('b', [relay, late], 1, stop.signal)
+    return result
+  }
+  await moveWriter(host, [said('initial', 'move', 'ex-move')])
+  await until(() => host.archived.some(([id]) => id === 'b') && !host.state().switching?.b)
+  assert.equal(stop.signal.aborted, true)
+  const calls = host.agentOf(host.rt.chatOf('b')).calls
+  const delivered = calls.map(([, msg]) => text(msg))
+  assert.deepEqual(delivered.filter(body => body === text(relay) || body === text(late)), [text(late)])
+})
+
 test('archiveOnly cleanup in heldBack waits for pastOwners forward and recovers restored late input (#4875)', async (t) => {
   const host = await start({ services })
   t.after(host.stop)
@@ -1863,4 +1886,118 @@ test('kickHeldBackForSession records deferred pastForward retry when agent/pre-s
   const successor = host.agentOf(host.rt.chatOf('b'))
   const delivered = successor.calls.filter(([kind, msg]) => kind === 'followup' && text(msg) === text(late))
   assert.equal(delivered.length, 1, 'late message must reach successor and retiring part must archive without stranding')
+})
+
+test('#3385 R5: a native user Stop cancels a switch waiting before runMaintenance', async (t) => {
+  const host = await start({ services })
+  t.after(host.stop)
+  const agent = host.agentOf('b')
+  host.emit('b', 'turn/start', { turn: 1 })
+  const gate = Promise.withResolvers()
+  agent.whenIdle = () => gate.promise
+  await moveWriter(host, [said('m1', 'move me')])
+  await until(() => host.rt.switchJobs().some(job => job.turn === 1))
+  const ended = { type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } } }
+  agent.session.seq = 1
+  agent.session.eventAt = () => ended
+  host.emit('b', 'turn/end', ended.data)
+  host.ctx.emit('agent/status', { agent, status: 'idle' })
+  gate.resolve()
+  await until(() => host.rt.switchJobs().every(job => job.turn !== 1), 1000)
+  assert.equal(host.state().bots.b.sessionId, 'b')
+})
+
+test('#3385 R5: stop_bot cancels an in-turn switch started during its awaits', async (t) => {
+  const host = await start({ services })
+  t.after(host.stop)
+  const agent = host.agentOf('b')
+  agent.status = 'running'
+  host.emit('b', 'turn/start', { turn: 1 })
+  host.rt.botOf('b').tasks = [{ id: 't1', status: 'running' }]
+  const gate = Promise.withResolvers()
+  agent.whenIdle = () => gate.promise
+  let started = false
+  host.rt.stopAllTasksOfBot = async () => {
+    await moveWriter(host, [said('m1', 'move me')])
+    started = true
+    return []
+  }
+  const stopping = host.tool('stop_bot', { bot: 'Writer' }, 'a')
+  await until(() => started)
+  assert.equal(host.rt.switchJobs().some(job => job.turn === 1), true)
+  await stopping
+  gate.resolve()
+  await until(() => host.rt.switchJobs().every(job => job.turn !== 1), 1000)
+  assert.equal(host.state().bots.b.sessionId, 'b')
+})
+
+test('#3384 cancelled switch cleanup retries held-back state after a failed inbox flush without an orphan', { timeout: 8000 }, async (t) => {
+  const realSetTimeout = globalThis.setTimeout
+  const waitReal = async (predicate, timeoutMs = 3_000) => {
+    const deadline = performance.now() + timeoutMs
+    while (performance.now() < deadline) {
+      if (predicate()) return true
+      await new Promise(resolve => realSetTimeout(resolve, 15))
+    }
+    return predicate()
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'], now: Date.now() })
+  t.after(() => t.mock.timers.reset())
+  const host = await start({ services })
+  t.after(host.stop)
+  await host.rt.load()
+  // Discard the startup held-back timer so only a cancellation cleanup retry can clear it.
+  t.mock.timers.reset()
+  t.mock.timers.enable({ apis: ['setTimeout'], now: Date.now() })
+  const save = host.rt.save.bind(host.rt)
+  const saveEntered = Promise.withResolvers()
+  const releaseSave = Promise.withResolvers()
+  let holdSwitchSave = true
+  host.rt.save = async (...args) => {
+    if (holdSwitchSave && host.rt.isSwitchingPart('b')) {
+      holdSwitchSave = false
+      saveEntered.resolve()
+      await releaseSave.promise
+    }
+    return save(...args)
+  }
+  host.fail.flush = 1
+  const switching = host.rt.recoverNewPart('b', 'b', { manual: true, clean: true })
+  try {
+    await saveEntered.promise
+    assert.equal(host.rt.isSwitchingPart('b'), true)
+    assert.equal(host.rt.cancelPartSwitch('b'), true)
+    releaseSave.resolve()
+    await assert.rejects(switching, /Could not start a new part right now/)
+    assert.equal(host.state().switching.b?.cancelled, true, 'the unflushed cancelled record stays journaled')
+    t.mock.timers.tick(5_000)
+    assert.equal(await waitReal(() => host.state().switching?.b === undefined), true, 'the scheduled held-back retry must clear the stranded cancelled record')
+  } finally {
+    releaseSave.resolve()
+    host.fail.flush = undefined
+    await switching.catch(() => {})
+  }
+})
+
+test('#3384 aborted pass-through pre-step returns reject when a downstream listener resolves', async (t) => {
+  const host = await start({ services })
+  t.after(host.stop)
+  await host.rt.load()
+  const handler = host.ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
+  assert.ok(handler)
+  const agent = host.agentOf('b')
+  const controller = new AbortController()
+  const message = { id: 'pass-through-input', role: 'user', content: [{ type: 'text', text: 'keep this input' }], source: { kind: 'bot', handoff: true } }
+  const readOnly = host.rt.readOnly
+  host.rt.readOnly = () => ({})
+  try {
+    const decision = await handler({ agent, messages: [message], step: 1, signal: controller.signal }, async () => {
+      controller.abort({ kind: 'user' })
+      return { kind: 'enter', messages: [message] }
+    })
+    assert.deepEqual(decision, { kind: 'reject' }, 'an aborted pass-through must not return the downstream enter decision')
+    assert.deepEqual(agent.inbox.nextTurn.map(item => item.id), [message.id])
+  } finally {
+    host.rt.readOnly = readOnly
+  }
 })

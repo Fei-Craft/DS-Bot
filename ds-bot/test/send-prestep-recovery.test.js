@@ -297,6 +297,27 @@ test('resumeBot re-delivers a lost pre-step user message and never double-sends 
   )
 })
 
+// Under #3385, `restoreAbortedStep` durably re-parks aborted pre-step input into
+// `nextTurn` by default; fail the next matching `inbox.prepend` once so these
+// tests continue exercising the `unproven('claim-ended') -> bot/unavailable` path.
+const failNextInboxPrepend = (t, agent, match) => {
+  const origPrepend = agent.inbox.prepend.bind(agent.inbox)
+  let restored = false
+  const restore = () => {
+    if (restored) return
+    restored = true
+    agent.inbox.prepend = origPrepend
+  }
+  agent.inbox.prepend = (target, message) => {
+    if (match(message)) {
+      restore()
+      throw new Error('simulated pre-step restore failure')
+    }
+    return origPrepend(target, message)
+  }
+  t.after(restore)
+}
+
 test('already-admitted prompts still deduplicate and abort-without-turnError stays bot/unavailable then recovers on retry', async (t) => {
   const holdMarker = `HOLD-FOR-DEDUPE-${randomUUID()}`
   const host = await createRealDshWebHost(t, { holdStreamFor: holdMarker })
@@ -343,6 +364,7 @@ test('already-admitted prompts still deduplicate and abort-without-turnError sta
   const off = host.root.on('agent/pre-step', async (payload, next) => {
     if (abortOnce && payload.messages?.some(msg => msg?.source?.rpcId === abortReqId)) {
       abortOnce = false
+      failNextInboxPrepend(t, payload.agent, msg => msg?.source?.rpcId === abortReqId)
       await delay(30)
       payload.agent.cancel({ kind: 'user' })
       payload.signal.throwIfAborted()
@@ -388,6 +410,7 @@ test('reissued burned send that then fails without turnError returns the caller 
     }
     if (phase === 'abort') {
       phase = 'done'
+      failNextInboxPrepend(t, payload.agent, msg => msg?.source?.kind === 'user')
       await delay(20)
       payload.agent.cancel({ kind: 'user' })
       payload.signal.throwIfAborted()

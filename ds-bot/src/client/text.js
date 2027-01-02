@@ -334,6 +334,7 @@ export const HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\
 // What the host tells a Bot that wakes by itself is no line of the chat.
 export const promptOf = entry => (/^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? '') ? '' : entry.prompt ?? '')
 export const currentPart = bot => bot.sessionId ?? bot.id
+export const isPreparingPart = doing => doing?.checking === true || doing?.switching === true
 // The prompts in a due scheduled task's message. DSH frames it for the model: one
 // task as `reminder_prompt_json: "…"`, several as `reminders_json: [{reminder_prompt}]`.
 export function reminderPrompts(text) {
