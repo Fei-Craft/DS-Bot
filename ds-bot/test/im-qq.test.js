@@ -512,8 +512,8 @@ test('C2C and group messages download image and file attachments with magic-byte
   fake.media['/huge.png'] = { headers: { 'content-type': 'image/png', 'content-length': String(30 * 1024 * 1024) }, body: pngBytes }
   const messages = []
   const base = env(fake)
-  // Map protocol-relative //cdn.qq.test/img.bin onto the local fake HTTP server so we test real // normalization.
-  const fetch = (url, ...rest) => base.fetch(String(url).replace('https://cdn.qq.test', fake.api), ...rest)
+  // Map protocol-relative //multimedia.nt.qq.com.cn/img.bin onto the local fake HTTP server so we test real // normalization.
+  const fetch = (url, ...rest) => base.fetch(String(url).replace('https://multimedia.nt.qq.com.cn', fake.api), ...rest)
   const handle = qq.connect(FIELDS, { ...base, fetch }, { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
   t.after(() => { handle.stop(); fake.close() })
   const ws = await until(() => fake.sockets[0])
@@ -527,7 +527,7 @@ test('C2C and group messages download image and file attachments with magic-byte
       content: '看看这张图',
       author: { user_openid: 'u1' },
       attachments: [
-        { content_type: 'image/jpeg', filename: 'photo.jpg', url: '//cdn.qq.test/img.bin' },
+        { content_type: 'image/jpeg', filename: 'photo.jpg', url: '//multimedia.nt.qq.com.cn/img.bin' },
         { content_type: 'image/png', filename: 'huge.png', url: `${fake.api}/huge.png` },
         { content_type: 'application/pdf', filename: 'report.pdf', url: `${fake.api}/doc.pdf` },
       ],
@@ -1885,4 +1885,124 @@ test('QQ sendMedia reuses allocated passive msg_seq across retryable POST /messa
     { msg_id: 'in-1', msg_seq: 1 },
     { msg_id: 'in-1', msg_seq: 1 },
   ], 'retrying sendImage reuses the allocated msg_seq instead of burning another passive slot')
+})
+
+test('QQ blocks untrusted attachment SSRF and redirects, allows trusted redirects/CDNs, and aborts stalled body reads on stop()', async (t) => {
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x33, 0x44])
+  const canaryHits = []
+  const canary = createServer((req, res) => {
+    canaryHits.push(req.url)
+    res.writeHead(200, { 'content-type': 'image/png' })
+    res.end(pngBytes)
+  })
+  await new Promise(resolve => canary.listen(0, '127.0.0.1', resolve))
+  const canaryBase = `http://127.0.0.1:${canary.address().port}`
+
+  let stalledStarted = false
+  let stalledCancelled = false
+  const mediaServer = createServer((req, res) => {
+    if (req.url === '/ok.png') {
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(pngBytes)
+      return
+    }
+    if (req.url === '/redir-canary') {
+      res.writeHead(302, { location: `${canaryBase}/stolen.png` })
+      res.end()
+      return
+    }
+    if (req.url === '/redir-trusted') {
+      res.writeHead(302, { location: '/ok.png' })
+      res.end()
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise(resolve => mediaServer.listen(0, '127.0.0.1', resolve))
+  const mediaPort = mediaServer.address().port
+  const mediaBase = `http://127.0.0.1:${mediaPort}`
+
+  const fake = await fakeQq()
+  const base = env(fake)
+  const prodFetches = []
+  const warns = []
+  const messages = []
+  const fetchImpl = async (url, init) => {
+    const href = String(url)
+    if (href === `${mediaBase}/stalled.png`) {
+      stalledStarted = true
+      return new Response(new ReadableStream({
+        pull() { return new Promise(() => {}) },
+        cancel() { stalledCancelled = true },
+      }), { status: 200, headers: { 'content-type': 'image/png' } })
+    }
+    if (href === 'https://multimedia.nt.qq.com.cn/c2c/ok.png' || href === 'https://gchat.qpic.cn/gchatpic/ok.png') {
+      prodFetches.push(href)
+      return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } })
+    }
+    if (href.startsWith('http://169.254.169.254/')) {
+      canaryHits.push(href)
+      return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } })
+    }
+    return base.fetch(url, init)
+  }
+  const handle = qq.connect(FIELDS, {
+    ...base,
+    fetch: fetchImpl,
+    config: { api: fake.api, token: fake.api, cdn: mediaBase },
+    log: { warn: (...args) => warns.push(args.join(' ')) },
+  }, { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => {
+    handle.stop()
+    fake.close()
+    mediaServer.closeAllConnections?.()
+    mediaServer.close()
+    canary.closeAllConnections?.()
+    canary.close()
+  })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.packets.some(packet => packet.op === 2))
+
+  fake.push(ws, {
+    op: 0, t: 'C2C_MESSAGE_CREATE', s: 2,
+    d: {
+      id: 'm-sec',
+      content: 'anchor',
+      author: { user_openid: 'u1' },
+      attachments: [
+        { content_type: 'image/png', filename: 'canary.png', url: `${canaryBase}/direct.png` },
+        { content_type: 'image/png', filename: 'meta.png', url: 'http://169.254.169.254/latest/meta-data/' },
+        { content_type: 'image/png', filename: 'userinfo.png', url: `http://u@127.0.0.1:${mediaPort}/ok.png` },
+        { content_type: 'image/png', filename: 'proto-rel-evil.png', url: `//127.0.0.1:${canary.address().port}/proto.png` },
+        { content_type: 'image/png', filename: 'redir-canary.png', url: `${mediaBase}/redir-canary` },
+        { content_type: 'image/png', filename: 'redir-ok.png', url: `${mediaBase}/redir-trusted` },
+        { content_type: 'image/png', filename: 'prod-nt.png', url: '//multimedia.nt.qq.com.cn/c2c/ok.png' },
+        { content_type: 'image/png', filename: 'prod-qpic.png', url: 'https://gchat.qpic.cn/gchatpic/ok.png' },
+      ],
+    },
+  })
+  await until(() => messages.some(m => m.messageId === 'm-sec'))
+  const msg = messages.find(m => m.messageId === 'm-sec')
+  assert.equal(msg.text, 'anchor', 'text message still delivered safely')
+  assert.equal(canaryHits.length, 0, `untrusted hosts and redirects must never be fetched: ${JSON.stringify(canaryHits)}`)
+  assert.equal(msg.images.length, 3, 'trusted redirect and official QQ CDN attachments succeed')
+  assert.equal(prodFetches.length, 2)
+  assert.ok(warns.some(w => /untrusted/i.test(w)), JSON.stringify(warns))
+
+  // Stalled body stream after 200 OK must cancel promptly on stop() because signal is wired into readCappedBytes.
+  fake.push(ws, {
+    op: 0, t: 'C2C_MESSAGE_CREATE', s: 3,
+    d: {
+      id: 'm-stalled',
+      content: 'wait',
+      author: { user_openid: 'u2' },
+      attachments: [{ content_type: 'image/png', filename: 'stalled.png', url: `${mediaBase}/stalled.png` }],
+    },
+  })
+  assert.equal(await until(() => stalledStarted, 80), true, 'stalled media download started')
+  const stopAt = Date.now()
+  handle.stop()
+  assert.equal(await until(() => stalledCancelled, 30), true, 'stop() must cancel stalled media body stream via readCappedBytes signal')
+  assert.ok(Date.now() - stopAt < 2_000, 'stalled body read aborted promptly')
 })
