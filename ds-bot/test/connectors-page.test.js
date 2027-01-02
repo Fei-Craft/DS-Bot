@@ -1398,8 +1398,12 @@ test('the edit form waits for connector detail, shows saved header/env counts an
   const updates = []
   const pending = Promise.withResolvers()
   const actions = {
-    connectorDetail: () => pending.promise,
-    connectorUpdate: (id, patch) => { updates.push({ id, patch }); return Promise.resolve({ connectors: [] }) },
+    sideCall: (name, body) => {
+      if (name === 'connector-detail') return pending.promise
+      const { id, ...patch } = body
+      updates.push({ id, patch })
+      return Promise.resolve({ connectors: [] })
+    },
     connectorDisconnect: () => Promise.resolve(),
     connectorRetry: () => Promise.resolve(),
     connectorConnect: () => Promise.resolve(),
@@ -1441,9 +1445,10 @@ test('the edit form waits for connector detail, shows saved header/env counts an
 
   // Command connectors show the saved environment variable count instead of values.
   const command = { ...connector, id: 'cmdmine', name: 'CmdMine', about: 'npx -y cmd' }
+  const commandDetail = () => Promise.resolve({ id: 'cmdmine', custom: { name: 'CmdMine', command: 'npx -y cmd', args: [], envCount: 2, headerCount: 0 } })
   const commandActions = {
     ...actions,
-    connectorDetail: () => Promise.resolve({ id: 'cmdmine', custom: { name: 'CmdMine', command: 'npx -y cmd', args: [], envCount: 2, headerCount: 0 } }),
+    sideCall: (name, body) => (name === 'connector-detail' ? commandDetail() : actions.sideCall(name, body)),
   }
   slots.length = 0
   effects.length = 0
@@ -1461,9 +1466,10 @@ test('the edit form waits for connector detail, shows saved header/env counts an
 
   // An OAuth address connector keeps the re-authorization warning on address change.
   const oauthConnector = { ...connector, id: 'oauthmine', name: 'OAuthMine' }
+  const oauthDetail = () => Promise.resolve({ id: 'oauthmine', custom: { name: 'OAuthMine', url: 'https://a.test/mcp', oauth: true, headerCount: 1, envCount: 0 } })
   const oauthActions = {
     ...actions,
-    connectorDetail: () => Promise.resolve({ id: 'oauthmine', custom: { name: 'OAuthMine', url: 'https://a.test/mcp', oauth: true, headerCount: 1, envCount: 0 } }),
+    sideCall: (name, body) => (name === 'connector-detail' ? oauthDetail() : actions.sideCall(name, body)),
   }
   slots.length = 0
   effects.length = 0
@@ -1482,8 +1488,12 @@ test('the edit form waits for connector detail, shows saved header/env counts an
 test('an imported address with surrounding whitespace is not an address change and a rename sends no url', async () => {
   const updates = []
   const actions = {
-    connectorDetail: () => Promise.resolve({ id: 'spaced', custom: { name: 'Spaced', url: '  https://spaced.test/mcp  ', headerCount: 2, envCount: 0 } }),
-    connectorUpdate: (id, patch) => { updates.push({ id, patch }); return Promise.resolve({ connectors: [] }) },
+    sideCall: (name, body) => {
+      if (name === 'connector-detail') return Promise.resolve({ id: 'spaced', custom: { name: 'Spaced', url: '  https://spaced.test/mcp  ', headerCount: 2, envCount: 0 } })
+      const { id, ...patch } = body
+      updates.push({ id, patch })
+      return Promise.resolve({ connectors: [] })
+    },
     connectorDisconnect: () => Promise.resolve(),
     connectorRetry: () => Promise.resolve(),
     connectorConnect: () => Promise.resolve(),
@@ -1529,7 +1539,7 @@ test('a failed app that was never connected signs in again in place, and an unfi
 
 test('dialog-backed detail rows keep Edit available for custom connectors in non-ready states and hide actions while editing', () => {
   let connector = { id: 'broken', name: 'Broken', category: 'custom', about: 'npx bad', auth: { kind: 'custom' }, custom: true, state: 'error', offFor: [], tools: 0 }
-  const actions = { connectorDetail: () => new Promise(() => {}) }
+  const actions = { sideCall: () => new Promise(() => {}) }
   for (const state of ['error', 'off', 'needs-sign-in']) {
     slots.length = 0
     effects.length = 0
@@ -1559,8 +1569,12 @@ test('the edit form resets when the connector changes and treats an empty detail
   }
   const updates = []
   const actions = {
-    connectorDetail: id => details[id],
-    connectorUpdate: (id, patch) => { updates.push({ id, patch }); return Promise.resolve({ connectors: [] }) },
+    sideCall: (name, body) => {
+      if (name === 'connector-detail') return details[body.id]
+      const { id, ...patch } = body
+      updates.push({ id, patch })
+      return Promise.resolve({ connectors: [] })
+    },
     connectorDisconnect: () => Promise.resolve(),
     connectorRetry: () => Promise.resolve(),
     connectorConnect: () => Promise.resolve(),

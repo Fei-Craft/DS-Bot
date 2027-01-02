@@ -292,7 +292,7 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
     setName(null)
     setTarget(null)
     setArgsText(null)
-    void Promise.resolve(actions.connectorDetail(connector.id)).then(
+    void Promise.resolve(actions.sideCall('connector-detail', { id: connector.id })).then(
       value => {
         if (!live) return
         const next = value?.custom ?? value
@@ -343,7 +343,7 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
       const args = JSON.parse(argsValue || '[]')
       if (JSON.stringify(args) !== JSON.stringify(custom.args ?? [])) patch.args = args
     }
-    void run(actions.connectorUpdate(connector.id, patch), onDone)
+    void run(actions.sideCall('connector-update', { id: connector.id, ...patch }), onDone)
   }
   if (loadErrorText !== null) {
     return h('div', { className: 'bt-connector-form' },
