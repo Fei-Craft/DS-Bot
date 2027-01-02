@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -26,7 +26,7 @@ import { adapters } from '../src/host/im/platforms/index.js'
 // fake-adapter harness conventions of im.test.js, whose same-turn cases (#2071) must
 // keep passing unchanged.
 
-const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
+const fakeAdapter = ({ buttons = true, quote = false, fileMaxBytes, imageMaxBytes } = {}) => {
   const sent = []
   const sends = new EventEmitter()
   const edited = []
@@ -37,6 +37,8 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
   const adapter = {
     id: 'fake',
     quote,
+    fileMaxBytes,
+    imageMaxBytes,
     sent,
     edited,
     typed,
@@ -68,6 +70,20 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
           if (next !== undefined) throw next
           return { messageId }
         },
+        ...(fileMaxBytes === undefined && imageMaxBytes === undefined ? {} : {
+          sendFile: async (chat, file) => {
+            const messageId = String(++nextMessage)
+            sent.push({ chat, messageId, file })
+            sends.emit('send', sent.at(-1))
+            return { messageId }
+          },
+          sendImage: async (chat, image) => {
+            const messageId = String(++nextMessage)
+            sent.push({ chat, messageId, image })
+            sends.emit('send', sent.at(-1))
+            return { messageId }
+          },
+        }),
         edit: async (chat, messageId, body) => { edited.push({ chat, messageId, ...body }) },
         typing: async (chat) => { typed.push(chat) },
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
@@ -1449,3 +1465,292 @@ for (const [label, opts] of [
     })
   }
 }
+
+test('Telegram delivers presented files alongside Markdown imageLinks with deduplication, basename-only too-large notices, and quoted context (#1373)', { timeout: 15_000 }, async (t) => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
+  const root = mkdtempSync(join(tmpdir(), 'dsb-im-presented-'))
+  const home = join(root, 'data')
+  const workspace = join(root, 'workspace')
+  mkdirSync(home)
+  mkdirSync(workspace)
+  const report = join(workspace, 'report#final.raw')
+  const pdf = join(workspace, 'report.pdf')
+  const plot = join(workspace, 'plot.png')
+  const bigPlot = join(workspace, 'big-plot.png')
+  const extraImg = join(workspace, 'extra.png')
+  const oversized = join(workspace, 'oversized.pdf')
+  const privateFile = join(home, 'private.txt')
+  writeFileSync(report, 'report bytes')
+  writeFileSync(pdf, '%PDF-1.4 pdf bytes')
+  writeFileSync(plot, PNG)
+  writeFileSync(bigPlot, PNG)
+  truncateSync(bigPlot, 10 * 1024 * 1024 + 1)
+  writeFileSync(extraImg, PNG)
+  writeFileSync(oversized, '')
+  truncateSync(oversized, 50 * 1024 * 1024 + 1)
+  writeFileSync(privateFile, 'never share')
+
+  const seed = TEAM()
+  seed.bots.a.workDir = workspace
+  seed.bots.b.workDir = workspace
+  seed.rooms.r1.workDir = workspace
+  const s = await start({
+    home,
+    seed,
+    adapter: fakeAdapter({
+      quote: true,
+      imageMaxBytes: 10 * 1024 * 1024,
+      fileMaxBytes: 50 * 1024 * 1024,
+    }),
+  })
+  t.after(async () => {
+    await s.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+
+  const present = (...paths) => s.emitEvent('a', 'deliverables/presented', { files: paths.map(path => ({ path })) })
+  // Before an IM turn claims origin, presented files stay withheld.
+  present(report)
+
+  // Seed a sent Bot message so quote lookup hits saved `sent` history AND preserves selected excerpt.
+  await dm(s, 'u1', 'draft it')
+  s.imTurn()
+  const firstSent = s.fake.waitForSend(job => job.text === 'First draft\nSecond paragraph')
+  reply(s, 'First draft\nSecond paragraph')
+  const sentRecord = await firstSent
+  endTurn(s, 1)
+
+  await dm(s, 'u1', 'make it shorter', {
+    quote: {
+      ids: [sentRecord.messageId],
+      text: '@fakebot\nSelected excerpt: Second paragraph\nFirst draft\nSecond paragraph',
+      excerpt: 'Second paragraph',
+    },
+  })
+  assert.match(
+    s.prompts.at(-1).content[0].text,
+    /> Selected excerpt: Second paragraph\n> First draft\n> Second paragraph\n\nmake it shorter$/,
+  )
+  s.imTurn()
+  s.fake.sent.length = 0
+
+  const afterFiles = s.fake.waitForSend(job => job.text === 'All done')
+  present(report, report, oversized, privateFile, pdf, plot, bigPlot)
+  // Reply links presented `pdf` and `./plot.png` (must deduplicate!) PLUS unpresented `extraImg` (must still upload!).
+  reply(s, `Done: [Report](<${pdf}>) ![Plot](./plot.png) ![Extra](<${extraImg}>)`)
+  reply(s, 'All done')
+  await afterFiles
+
+  // Files sent via sendFile: report#final.raw (once), report.pdf (once), and >10 MB big-plot.png (as document).
+  assert.deepEqual(
+    s.fake.sent.filter(job => job.file !== undefined).map(({ chat, file }) => [
+      chat.key, file.name, file.mediaType, file.data.length,
+    ]),
+    [
+      ['dm-u1', 'report#final.raw', 'application/octet-stream', Buffer.byteLength('report bytes')],
+      ['dm-u1', 'report.pdf', 'application/pdf', Buffer.byteLength('%PDF-1.4 pdf bytes')],
+      ['dm-u1', 'big-plot.png', 'image/png', 10 * 1024 * 1024 + 1],
+    ],
+  )
+  // Images sent via sendImage: presented plot.png (once, NOT duplicated by ./plot.png) + unpresented Markdown extra.png!
+  assert.deepEqual(
+    s.fake.sent.filter(job => job.image !== undefined).map(({ chat, image }) => [chat.key, image.name, image.mediaType]),
+    [
+      ['dm-u1', 'plot.png', 'image/png'],
+      ['dm-u1', 'extra.png', 'image/png'],
+    ],
+  )
+  assert.ok(
+    s.fake.sent.some(job => job.text?.trim() === 'Done: Report'),
+    'deduplicated Markdown image/file syntax is cleanly rewritten',
+  )
+  assert.ok(
+    s.fake.sent.some(job => job.chat.key === 'dm-u1' && job.text === 'File not sent (Telegram upload size limit). Open it on the host: oversized.pdf'),
+    'too-large fallback uses basename only',
+  )
+  assert.ok(
+    s.fake.sent.every(job => !job.text?.includes(oversized) && !job.text?.includes(workspace)),
+    'too-large fallback must never leak full host filesystem path',
+  )
+  assert.ok(s.fake.sent.some(job => job.text === '[File unavailable: private.txt]'))
+  assert.ok(s.fake.sent.every(job => !job.text?.includes(privateFile)))
+
+  // Presenting more than MAX_OUTBOUND_FILES (10) caps at 10 and notifies the chat.
+  const batchPaths = Array.from({ length: 11 }, (_, idx) => {
+    const filePath = join(workspace, `batch-${idx}.txt`)
+    writeFileSync(filePath, `item ${idx}`)
+    return filePath
+  })
+  s.fake.sent.length = 0
+  const capNotice = s.fake.waitForSend(job => job.text === 'Only the first 10 presented files can be sent at once.')
+  present(...batchPaths)
+  await capNotice
+  assert.equal(s.fake.sent.filter(job => job.file !== undefined).length, 10)
+  endTurn(s, 2)
+
+  // Group chat: saved quote with `@all`/`@Writer` sanitizes `@` to fullwidth `＠` in room prompts.
+  await gm(s, 'u1', 'seed group message')
+  s.imTurn('r1')
+  const groupTextSent = s.fake.waitForSend(job => job.chat.key === 'g1' && job.text === '**Writer**: @all check with @Chief')
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: '@all check with @Chief' })
+  const groupMsg = await groupTextSent
+  await gm(s, 'u1', 'follow up', { quote: { ids: [groupMsg.messageId], text: '＠all check with ＠Chief' } })
+  assert.match(s.prompts.at(-1).content[0].text, /> \*\*Writer\*\*: ＠all check with ＠Chief\n\nfollow up$/)
+  assert.ok(!s.prompts.at(-1).content[0].text.includes('@all'), 'group quote must not leave live @all mention')
+
+  // Group chat: onRoomLine with BOTH Markdown imageLinks and presented deduplicates plot.png while still sending extra.png + report!
+  s.imTurn('r1')
+  s.fake.sent.length = 0
+  const groupRaw = s.fake.waitForSend(job => job.chat.key === 'g1' && job.file?.name === 'report#final.raw')
+  s.rt.logRoom(s.rt.roomOf('r1'), {
+    who: 'Writer',
+    botId: 'b',
+    text: `Shared ![Plot](<${plot}>) and ![Extra](<${extraImg}>)`,
+    presented: [{ path: plot }, { path: report }],
+  })
+  await groupRaw
+  assert.deepEqual(
+    s.fake.sent.filter(job => job.chat.key === 'g1' && job.image !== undefined).map(job => job.image.name),
+    ['extra.png', 'plot.png'],
+  )
+  assert.deepEqual(
+    s.fake.sent.filter(job => job.chat.key === 'g1' && job.file !== undefined).map(job => job.file.name),
+    ['report#final.raw'],
+  )
+
+  // Group chat: files-only room line still delivers with speaker prefix.
+  s.fake.sent.length = 0
+  const groupFileOnly = s.fake.waitForSend(job => job.chat.key === 'g1' && job.file?.name === 'report.pdf')
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: '', presented: [{ path: pdf }] })
+  assert.equal((await groupFileOnly).file.data.toString(), '%PDF-1.4 pdf bytes')
+  assert.ok(s.fake.sent.some(job => job.chat.key === 'g1' && job.text === '**Writer**:'))
+
+  // Group chat without a valid origin withholds presented files and warns.
+  const warnings = []
+  s.rt.warn = (...args) => warnings.push(args)
+  s.emitEvent('r1', 'user/message', { source: { kind: 'user', rpcId: 'im:telegram:unknown' } })
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: '', presented: [{ path: pdf }] })
+  await s.flush()
+  assert.equal(s.fake.sent.filter(job => job.chat.key === 'g1' && job.file !== undefined).length, 1)
+  assert.equal(warnings.filter(([format]) => format.startsWith('ds-bot: IM reply withheld:')).length, 1)
+})
+
+test('Telegram review fixes: group quote sanitization/dedupe, quoted numeric card reply, canonical presented dedupe, and DM >8MB Markdown image (#4948)', { timeout: 15_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-im-4948-'))
+  const home = join(root, 'home')
+  const workspace = join(root, 'workspace')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(join(workspace, 'sub'), { recursive: true })
+  const docPath = join(workspace, 'brief.pdf')
+  const aliasPath = join(workspace, 'sub', '..', 'brief.pdf')
+  const nineMbPng = join(workspace, 'big-9mb.png')
+  writeFileSync(docPath, '%PDF-1.4 brief')
+  writeFileSync(nineMbPng, Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex'))
+  truncateSync(nineMbPng, 9 * 1024 * 1024)
+
+  const seed = TEAM()
+  seed.bots.a.workDir = workspace
+  seed.bots.b.workDir = workspace
+  seed.rooms.r1.workDir = workspace
+  const s = await start({
+    home,
+    seed,
+    adapter: fakeAdapter({
+      buttons: false,
+      quote: true,
+      imageMaxBytes: 10 * 1024 * 1024,
+      fileMaxBytes: 50 * 1024 * 1024,
+    }),
+  })
+  t.after(async () => {
+    await s.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+
+  const prevMobileEndpoint = s.rt.mobileEndpoint
+  s.rt.mobileEndpoint = async (name, ...rest) => {
+    if (name === 'markdown-image') throw new Error('Image too large')
+    return prevMobileEndpoint(name, ...rest)
+  }
+  const present = (...paths) => s.emitEvent('a', 'deliverables/presented', { files: paths.map(path => ({ path })) })
+
+  // 1. Canonical path dedupe within one sendPresented call AND across two calls in the same turn.
+  await dm(s, 'u1', 'present same file twice')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  const firstDoc = s.fake.waitForSend(job => job.chat.key === 'dm-u1' && job.file?.name === 'brief.pdf')
+  present(docPath, aliasPath)
+  present(docPath)
+  await firstDoc
+  await s.flush()
+  assert.equal(s.fake.sent.filter(job => job.file?.name === 'brief.pdf').length, 1, 'canonical path aliases and repeat presents upload once')
+  endTurn(s, 1)
+
+  // 2a. DM Markdown image between 8 MiB and 10 MiB succeeds on its own without present() and without [Image unavailable].
+  await dm(s, 'u1', 'show big chart standalone')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  const standaloneBigSent = s.fake.waitForSend(job => job.chat.key === 'dm-u1' && job.image?.name === 'big-9mb.png')
+  reply(s, 'Here: ![chart](./big-9mb.png)')
+  await standaloneBigSent
+  await s.flush()
+  assert.equal(s.fake.sent.filter(job => job.image?.name === 'big-9mb.png').length, 1, 'standalone 9MB Markdown image uploads via fallback')
+  assert.equal(s.fake.sent.some(job => job.text?.includes('Here:')), true, 'reply body text is delivered')
+  assert.equal(s.fake.sent.some(job => job.text?.includes('Image unavailable')), false, 'must not emit Image unavailable for <=10MB Telegram image')
+  endTurn(s, 2)
+
+  // 2b. DM Markdown image between 8 MiB and 10 MiB deduplicates with subsequent present() in the same turn.
+  await dm(s, 'u1', 'show big chart')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  const bigSent = s.fake.waitForSend(job => job.chat.key === 'dm-u1' && job.image?.name === 'big-9mb.png')
+  reply(s, 'Here: ![chart](./big-9mb.png)')
+  present(nineMbPng)
+  await bigSent
+  await s.flush()
+  assert.equal(s.fake.sent.filter(job => job.image?.name === 'big-9mb.png').length, 1, '9MB Markdown image + present sends once')
+  assert.equal(s.fake.sent.some(job => job.text?.includes('Image unavailable')), false, 'must not emit Image unavailable for <=10MB Telegram image')
+  endTurn(s, 3)
+
+  // 3. Quoted numeric reply to an open question card answers the card; quoting an unrelated message does not.
+  await dm(s, 'u1', 'ask me')
+  s.imTurn('a')
+  const cardSent = s.fake.waitForSend(job => job.chat.key === 'dm-u1' && job.text?.includes('Pick options'))
+  s.rt.state.questions.a = {
+    id: 'q-tg-1',
+    question: 'Pick options',
+    multiSelect: true,
+    options: [{ label: 'Alpha' }, { label: 'Beta' }],
+  }
+  await s.rt.save()
+  const cardMsg = await cardSent
+  await dm(s, 'u1', '1', { quote: { ids: ['unrelated-999'], text: 'old note' } })
+  assert.ok(s.rt.state.questions.a !== undefined, 'quoting an unrelated message must not answer the open card')
+  await dm(s, 'u1', '1 2', { quote: { ids: [cardMsg.messageId], text: 'Pick options' } })
+  assert.equal(s.rt.state.questions.a, undefined, 'quoting the card message answers multi-select by number')
+  endTurn(s, 4)
+
+  // 4. Group quote hitting data.sent with `@OtherBot` sanitizes `@` -> `＠` AND avoids duplicating full excerpt.
+  await gm(s, 'u1', 'seed group')
+  s.imTurn('r1')
+  const groupSent = s.fake.waitForSend(job => job.chat.key === 'g1' && job.text === '**Writer**: ping @Chief now')
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: 'ping @Chief now' })
+  const groupMsg = await groupSent
+  await gm(s, 'u1', 'check this', {
+    quote: {
+      ids: [groupMsg.messageId],
+      text: '**Writer**: ping ＠Chief now',
+      excerpt: '**Writer**: ping ＠Chief now',
+    },
+  })
+  const promptText = s.prompts.at(-1).content[0].text
+  assert.ok(!promptText.includes('@Chief'), 'group quote from data.sent must sanitize @ to fullwidth ＠')
+  assert.ok(!promptText.includes('Selected excerpt:'), 'identical sanitized excerpt must not duplicate full body')
+})
+
