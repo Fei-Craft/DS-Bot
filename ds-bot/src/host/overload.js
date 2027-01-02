@@ -50,7 +50,7 @@ const CONTENT_MODERATION_CODES = new Set([
 const GENERIC_REQUEST_CODES = new Set(['INVALID_REQUEST', 'BAD_REQUEST', 'PI_AI_ERROR', 'UNKNOWN'])
 const GENERIC_HTTP_REQUEST_CODE = /^HTTP_(?:400|404|413|422)$/
 
-const EMBEDDED_HTTP_STATUS = /\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:[\s_-]*code)?\s*[:=(]?\s*|(?:error\s*code|returned)\s*[:=(]?\s*)(4\d{2}|5\d{2})(?=$|[\s:,)\]-]|\.(?:\s|$))/i
+const EMBEDDED_HTTP_STATUS = /\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:[\s_-]*code)?["']?\s*[:=(]?\s*|(?:error\s*code|returned)["']?\s*[:=(]?\s*|api\s+error\s*[:(]\s*)(4\d{2}|5\d{2})(?=$|[\s:,)}\]-]|\.(?:\s|$))|"(?:status|statusCode|status_code|code)"\s*:\s*(4\d{2}|5\d{2})(?=$|[\s,}\]])/i
 
 function structuredHttpStatus(error) {
   const info = error?.codexErrorInfo
@@ -64,7 +64,9 @@ function structuredHttpStatus(error) {
 export function httpStatusOfError(error, message = typeof error?.message === 'string' ? error.message.trim() : '') {
   if (typeof error?.status === 'number') return error.status
   if (typeof error?.statusCode === 'number') return error.statusCode
-  const structured = [error, error?.data?.error, error?.data, error?.error].map(structuredHttpStatus).find(status => status !== undefined)
+  const structured = [error, error?.data?.error, error?.data, error?.details?.error, error?.details, error?.error]
+    .map(structuredHttpStatus)
+    .find(status => status !== undefined)
   if (structured !== undefined) return structured
   const codeMatch = /^HTTP_(\d{3})$/.exec(typeof error?.code === 'string' ? error.code : '')
   if (codeMatch !== null) {
@@ -80,7 +82,7 @@ export function httpStatusOfError(error, message = typeof error?.message === 'st
   }
   const embedded = EMBEDDED_HTTP_STATUS.exec(text)
   if (embedded !== null) {
-    const parsed = Number(embedded[1])
+    const parsed = Number(embedded[1] ?? embedded[2])
     if (parsed >= 400 && parsed <= 599) return parsed
   }
   return undefined
@@ -91,18 +93,23 @@ export function isImageUrlRejection(error, message = error?.message) {
     && httpStatusOfError(error, message) === 400
 }
 
-const HTTP_STATUS_IN_HEAD = /\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:[\s_-]*code)?\s*[:=(]?\s*|api\s+error\s*\(\s*)(\d{3})(?=$|[\s:),\]])/i
+const HTTP_STATUS_IN_HEAD = /\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:[\s_-]*code)?\s*[:=(]?\s*|api\s+error\s*[:(]\s*)(\d{3})(?=$|[\s:),\]])/i
 
 const MAX_JSON_SCAN_STEPS = 65_536
 const MAX_JSON_PARSE_ATTEMPTS = 12
 
 function parseEmbeddedJsonObject(text) {
+  return embeddedJsonObjects(text).next().value?.body
+}
+
+function* embeddedJsonObjects(text) {
   const trimmed = text.trim()
   if (trimmed === '') return undefined
   if (trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed)
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+      yield { body: parsed, start: 0, end: text.length }
+      return
     } catch {}
     // If the body begins with an unclosed (truncated) outer JSON object, never slide
     // into nested `{...}` fragments inside quoted string values.
@@ -158,7 +165,7 @@ function parseEmbeddedJsonObject(text) {
           attempts += 1
           try {
             const parsed = JSON.parse(text.slice(start, i + 1))
-            if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+            yield { body: parsed, start, end: i + 1 }
           } catch {}
           start = i
           break
@@ -250,19 +257,68 @@ export const isToolHistoryInvalidMessage = (message) => {
 
 export const MIN_LEARNED_WINDOW = 1_024
 
-// Rate, quota, and time-period limits are never per-request context-window
-// overflows and must never be exempted by combined input+output token phrasing.
-export const RATE_OR_QUOTA_LIMIT = new RegExp(
+export const RATE_LIMIT_TEXT = /(?<![a-z0-9])(?:rate[\s_-]*limit(?:ed|ing|er|s|error|exceeded|exception)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|insufficient[\s_-]*quota|quota[\s_-]*exceeded|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd)(?![a-z0-9])/i
+const EXPLICIT_THROTTLE = /\b(?:rate[\s_-]*limit(?:ed|[\s_-]*(?:error|exception|reached|exceeded))|throttling[\s_-]*exception|too[\s_-]*many[\s_-]*requests|[tr]p[md][\s_-]+(?:limit[\s_-]+)?(?:reached|exceeded)|exceed(?:s|ed|ing)?\s+(?:your\s+|the\s+)?(?:organization'?s\s+)?(?:rate|tpm|rpm|tpd|rpd)[\s_-]*limit|rate[\s_-]*limit[:\s]+[^.\n;]{0,40}\bexceeded)\b/i
+const RATE_LIMIT_CODE_RE = /^(?:RATE_LIMIT|HTTP_429|rate[\s_-]*limit(?:_error|_exceeded|error|exceeded|exception|ed)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|insufficient[\s_-]*quota|quota[\s_-]*exceeded|tpm[\s_-]*limit(?:[\s_-]*exceeded)?|rpm[\s_-]*limit(?:[\s_-]*exceeded)?)$/i
+const EXPLICIT_CONTEXT_OVERFLOW_CODE_RE = /^(?:context[\s_-]*(?:length|window|limit)[\s_-]*exceeded|prompt[\s_-]*too[\s_-]*long|max[\s_-]*context[\s_-]*length[\s_-]*exceeded)$/i
+// Only explicit exhaustion should block the Bot. Rate-limit help often mentions billing.
+const QUOTA_CODE = /^(?:quota|insufficient[\s_-]*quota|billing_hard_limit_reached|billing_error|billing_not_active)$/i
+const QUOTA_FAILURE_INDICATOR = /\b(?:insufficient[\s_-]*(?:quota|balance|credits?)|billing[\s_-]+(?:(?:spend|usage|hard)[\s_-]+)?(?:limit|quota)[\s_-]+(?:reached|exceeded|exhausted)|billing(?:\s+(?:account|plan))?\s+(?:has\s+been\s+|is\s+|was\s+)?(?:suspended|inactive|disabled|past[ -]?due|closed)|payment required|out of (?:quota|balance|credits?)|credit\s+balance\s+(?:(?:is|has\s+been|was)\s+)?(?:too\s+low|exhausted|depleted|zero|empty))\b/i
+const BILLING_PERIOD_LIMIT = /\b(?:weekly|monthly|yearly|annual)\b|\bper\s+(?:\d+\s+)?(?:weeks?|months?|years?)\b|\/\s*(?:weeks?|months?|years?)\b/i
+const BILLING_PERIOD_EXHAUSTION = /\b(?:(?:quota|usage\s+limit|limit|cap)\b[^.\n;]{0,40}\b(?:exceeded|reached|exhausted|exceeds|reaches)\b|(?:exceeded|reached|exhausted|exceeds|reaches)\b[^.\n;]{0,40}\b(?:quota|usage\s+limit|limit|cap)\b)/i
+// Only explicit short refill windows prove a transient rate-limit bucket; generic
+// HTTP 429 ("Too Many Requests") or "rate limit" wrappers say nothing about refill
+// and billing-period caps (weekly/monthly/yearly/annual) are hard quota exhaustion.
+const REFILLABLE_LIMIT = new RegExp(
   [
-    String.raw`\b(?:rate[\s_-]*limit|tpm|rpm|tpd|rpd|quota|usage\s+limit)\b`,
-    String.raw`\b(?:hourly|daily|weekly|monthly|yearly|annual)\b`,
-    String.raw`\bper\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b`,
-    String.raw`\/\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b`,
+    String.raw`\b(?:tpm|rpm|tpd|rpd|hourly|daily)\b`,
+    String.raw`\bper\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?)\b`,
+    String.raw`\/\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?)\b`,
     String.raw`\btokens?\s*\/\s*(?:s|m|h)\b`,
   ].join('|'),
   'i',
 )
 
+// Positive limit signals must not treat ordinary period words, speed metrics or
+// path segments as limits; those are only negative context-window exclusions.
+const EXPLICIT_LIMIT_PHRASE = /\b(?:quota|usage\s+limit)\b/i
+const PERIOD_LIMIT_PHRASE = new RegExp(
+  [
+    String.raw`\b(?:hourly|daily|weekly|monthly|yearly|annual)\s+(?:quota|usage|limit|cap|allowance|budget)\b`,
+    String.raw`\b(?:hourly|daily|weekly|monthly|yearly|annual)\b[^.\n;]{0,45}\b(?:quota|usage\s+limit|limit|cap)\b`,
+    String.raw`\b(?:quota|usage\s+limit|limit|cap)\s+(?:is|of|:|=)?\s*(?:a\s+|an\s+|your\s+|the\s+)?(?:hourly|daily|weekly|monthly|yearly|annual)\b`,
+    String.raw`\b(?:quota|usage\s+limit|limit|cap)\b[^.\n;]{0,40}\b(?:per|a)\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b`,
+    String.raw`\b(?:per|a)\s+(?:\d+\s+)?(?:day|week|month|year)s?\b[^.\n;]{0,20}\b(?:quota|usage\s+limit|limit|cap)\b`,
+  ].join('|'),
+  'i',
+)
+const SLASH_RATE_UNIT = /(?<![\w/])(?:\d[\d,]*\s*(?:tokens?\s*|requests?\s*|calls?\s*)?|(?:tokens?|requests?|calls?)\s*)\/\s*(?:s|m|h|sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b/i
+
+function hasLimitSignal(value) {
+  if (RATE_LIMIT_TEXT.test(value) || EXPLICIT_LIMIT_PHRASE.test(value)) return true
+  if (PERIOD_LIMIT_PHRASE.test(value)) return true
+  return SLASH_RATE_UNIT.test(value)
+}
+
+const isProviderRateLimitCode = value => typeof value === 'string'
+  && !/^(?:RATE_LIMIT|HTTP_429)$/i.test(value.trim())
+  && (RATE_LIMIT_CODE_RE.test(value.trim()) || RATE_LIMIT_TEXT.test(value.trim()))
+
+// Rate, quota, and time-period limits are never per-request context-window
+// overflows and must never be exempted by combined input+output token phrasing.
+export const RATE_OR_QUOTA_LIMIT = new RegExp(
+  `${REFILLABLE_LIMIT.source}|${BILLING_PERIOD_LIMIT.source}|\\b(?:rate[\\s_-]*limit|too[\\s_-]*many[\\s_-]*requests|quota|usage\\s+limit)\\b`,
+  'i',
+)
+const PLAIN_QUOTA_EXHAUSTION = /\bexceeded\s+(?:your\s+)?(?:current\s+)?(?:(?:weekly|monthly|yearly|annual)\s+)?quota\b|\b(?:weekly|monthly|yearly|annual)\s+quota\s+(?:exceeded|reached|exhausted)\b/i
+const isBillingPeriodQuotaExhaustion = text => typeof text === 'string'
+  && !REFILLABLE_LIMIT.test(text)
+  && text.split(/[.;\n]+/).some(clause =>
+    BILLING_PERIOD_LIMIT.test(clause) && PERIOD_LIMIT_PHRASE.test(clause) && BILLING_PERIOD_EXHAUSTION.test(clause))
+
+// Combined input+output overflow (e.g. "input length and max_tokens exceed context limit",
+// "max_tokens and input length exceed context limit") IS genuine context overflow; only
+// standalone output-parameter configuration errors are excluded.
 const COMBINED_IO_PAIR = String.raw`(?:input\s+(?:and|\+|&)\s+output|output\s+(?:and|\+|&)\s+input|prompt\s+(?:and|\+|&)\s+completion|completion\s+(?:and|\+|&)\s+prompt)`
 const COMBINED_IO_TOKENS_SOURCE = String.raw`\b(?:combined|total)\s+${COMBINED_IO_PAIR}\s+tokens?\b`
 export const COMBINED_IO_TOKENS_TERM = new RegExp(COMBINED_IO_TOKENS_SOURCE, 'i')
@@ -281,10 +337,9 @@ const OUTPUT_CONFIG_LIMIT = /\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens
 const STRICT_OUTPUT_PARAM_INVALID = /\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)\b[^.\n;]{0,60}\b(?:must\s+be\s+(?:(?:at\s+most|less)\b|<=)|(?:invalid|out\s+of\s+range)\b)|\b(?:invalid|unsupported)\s+(?:value\s+for\s+)?[`'"]?(?:max_tokens|max_output_tokens|max_completion_tokens)[`'"]?/i
 const BYTE_PAYLOAD_LIMIT = /(?:^|\b)(?:413(?:\s|:|$|\))|http\s*413\b|status(?:\s+code)?\s*413\b)|(?<![a-z0-9_])request_too_large(?![a-z0-9_])|\b(?:payload|request\s+entity|entity|request\s+body|content|upload)\s+(?:is\s+)?too\s+large\b|\bfailed\s+to\s+buffer\s+the\s+request\s+body\b|\blength\s+limit\s+exceeded\b|\b(?:body|payload|request|content)\s+size\b[^.\n;]{0,40}\b(?:exceed(?:s|ed)?|limit|too\s+large)\b/i
 
-const RATE_UNIT_AFTER = /^\s*(?:tokens?\s+)?(?:per\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)|\/\s*(?:min|minute|sec|second|s|m|h|hr|hour|day|week|month|year)\b|\b(?:tpm|rpm|tpd|rpd)\b)/i
+const RATE_UNIT_AFTER = /^\s*(?:tokens?\s*)?(?:per\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)|\/\s*(?:min|minute|sec|second|s|m|h|hr|hour|day|week|month|year)\b|\b(?:tpm|rpm|tpd|rpd)\b)/i
 const NON_TOKEN_UNIT_AFTER = /^\s*(?:\)?\s*(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb|characters?|chars?|codepoints?|words?|lines?|messages?|images?|files?|requests?|ms|sec(?:ond)?s?|min(?:ute)?s?)\b|b\b)/i
 const NON_TOKEN_UNIT_IN_MATCH = /\b(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb|characters?|chars?)\b/i
-const RATE_LIMIT_TEXT = /\b(?:rate[\s_-]*limit|tpm|rpm|tpd|rpd|quota|usage\s+limit)\b/i
 const OUTPUT_LIMIT_TEXT = /\b(?:output|completion|max[_\s-]?output|max[_\s-]?completion|max_tokens)\b/i
 
 const CONTEXT_WINDOW_LIMIT_PATTERNS = [
@@ -343,19 +398,19 @@ const clausePrefixBefore = (text, index) => {
 // byte/character payload limits, oversized input token counts, standalone
 // output/completion limits, and rate/quota/periodic limits.
 export function parseContextWindowLimit(message) {
-  const text = String(message ?? '')
-  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text)) return undefined
+  const source = contextMessage(message)
+  if (source === '') return undefined
   for (const { regex, contextAnchored } of CONTEXT_WINDOW_LIMIT_PATTERNS) {
     regex.lastIndex = 0
-    for (const match of text.matchAll(regex)) {
+    for (const match of source.matchAll(regex)) {
       const parsed = parsePositiveInt(match[1], MIN_LEARNED_WINDOW)
       if (parsed === undefined) continue
       if (NON_TOKEN_UNIT_IN_MATCH.test(match[0])) continue
-      const after = text.slice(match.index + match[0].length)
+      const after = source.slice(match.index + match[0].length)
       if (/^\s*\+\s*[\d,]+\s*>/.test(after)) continue
       if (RATE_UNIT_AFTER.test(after) || NON_TOKEN_UNIT_AFTER.test(after)) continue
-      const span = `${clausePrefixBefore(text, match.index)}${match[0]}`
-      if (RATE_LIMIT_TEXT.test(span)) continue
+      const span = `${clausePrefixBefore(source, match.index)}${match[0]}`
+      if (RATE_LIMIT_TEXT.test(span) || RATE_OR_QUOTA_LIMIT.test(span)) continue
       if (!contextAnchored && OUTPUT_LIMIT_TEXT.test(span)) continue
       return parsed
     }
@@ -363,12 +418,21 @@ export function parseContextWindowLimit(message) {
   return undefined
 }
 
+// Read the same provider text for the total window, input count and output
+// reservation. A separate RPM hint must not discard only part of a breakdown.
+function contextMessage(message) {
+  const text = String(message ?? '')
+  if (!text) return ''
+  const embedded = embeddedRateLimitInfo(text)
+  return messageLimitCode(text, embedded) ? '' : embedded.message
+}
+
 // Extracts the actual input token count of the rejected request from explicit
 // request-count phrasing or structured breakdowns; never reads declared limits
 // such as "Maximum input length is 128000 tokens".
 export function parseRequestInputTokens(message) {
-  const text = String(message ?? '')
-  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text)) return undefined
+  const text = contextMessage(message)
+  if (text === '') return undefined
   for (const regex of [ANTHROPIC_COMBINED_SUM, OPENAI_COMBINED_BREAKDOWN, REQUEST_INPUT_COUNT]) {
     regex.lastIndex = 0
     for (const match of text.matchAll(regex)) {
@@ -382,8 +446,8 @@ export function parseRequestInputTokens(message) {
 // Extracts the requested output-token reservation from a combined input+output
 // overflow message (Google/Vertex, Anthropic, OpenAI/OpenRouter/DeepSeek, vLLM/SGLang).
 export function parseCombinedOutputReserve(message) {
-  const text = String(message ?? '')
-  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text)) return undefined
+  const text = contextMessage(message)
+  if (text === '') return undefined
   for (const regex of [ANTHROPIC_COMBINED_SUM, OPENAI_COMBINED_BREAKDOWN]) {
     regex.lastIndex = 0
     for (const match of text.matchAll(regex)) {
@@ -410,16 +474,16 @@ export function parseCombinedOutputReserve(message) {
 }
 
 export function isCombinedOverflowMessage(message) {
-  const text = String(message ?? '')
-  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text) || isOutputConfigLimitMessage(text)) return false
+  const text = contextMessage(message)
+  if (text === '' || isOutputConfigLimitMessage(text)) return false
   return COMBINED_IO_TOKENS_TERM.test(text)
     || COMBINED_SUBJECT_EXCEED.test(text)
     || parseCombinedOutputReserve(text) !== undefined
 }
 
 export function isOutputConfigLimitMessage(message) {
-  const text = String(message ?? '')
-  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text)) return false
+  const text = contextMessage(message)
+  if (text === '') return false
   const limit = parseContextWindowLimit(text)
   const reserve = parseCombinedOutputReserve(text)
   // If the requested output reservation alone exhausts (or leaves unusable room in)
@@ -436,6 +500,229 @@ export function isOutputConfigLimitMessage(message) {
     return false
   }
   return true
+}
+
+// Some providers use quota_exceeded for both exhausted credit and a refillable bucket.
+function fieldLimitCode(item, outerMessage) {
+  let quotaExceeded = false
+  let rateLimited = false
+  for (const field of [item.code, item.type, item.status, item.errorCode, item.providerCode]) {
+    if (typeof field !== 'string') continue
+    const value = field.trim()
+    if (QUOTA_CODE.test(value)) return 'QUOTA'
+    if (/^quota[\s_-]*exceeded$/i.test(value)) quotaExceeded = true
+    else if (RATE_LIMIT_CODE_RE.test(value) || RATE_LIMIT_TEXT.test(value)) rateLimited = true
+  }
+  if (isBillingPeriodQuotaExhaustion(item.message)) return 'QUOTA'
+  if (quotaExceeded) {
+    if (isBillingPeriodQuotaExhaustion(outerMessage)) return 'QUOTA'
+    // A provider's explicit throttle type or a short refill window describes a refillable bucket.
+    const refillable = EXPLICIT_THROTTLE.test(item.type)
+      || REFILLABLE_LIMIT.test(item.message) || REFILLABLE_LIMIT.test(outerMessage)
+    return refillable ? 'RATE_LIMIT' : 'QUOTA'
+  }
+  if (rateLimited) return 'RATE_LIMIT'
+}
+
+const EMBEDDED_ERROR_TEXT_KEYS = ['message', 'detail', 'msg', 'Message', 'error_description', 'error_message', 'error_msg', 'status_msg', 'err_msg', 'raw', 'description', 'reason']
+const EMBEDDED_ROOT_IGNORED_KEYS = new Set(['metadata', 'meta', 'rate_limit', 'rateLimit', 'usage', 'trace', 'headers'])
+
+function embeddedRateLimitInfo(text) {
+  const targets = []
+  const descriptions = []
+  const seen = new Set()
+  let visited = 0
+  const MAX_DEPTH = 4
+  const MAX_NODES = 32
+
+  const hasStructuredSignal = (item) => {
+    if ([item.status, item.statusCode, item.httpStatusCode, item.code].includes(429)) return true
+    if (fieldLimitCode(item, '') !== undefined) return true
+    return [item.code, item.type, item.status, item.errorCode, item.providerCode]
+      .some(field => typeof field === 'string' && EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(field.trim()))
+  }
+
+  const pushText = (value, depth) => {
+    if (typeof value !== 'string') return
+    if (depth >= MAX_DEPTH || !value.includes('{')) {
+      descriptions.push(value)
+      return
+    }
+    let pos = 0
+    for (const { body, start, end } of embeddedJsonObjects(value)) {
+      descriptions.push(value.slice(pos, start))
+      pos = end
+      visitRoot(body, depth + 1)
+    }
+    descriptions.push(pos ? value.slice(pos) : value)
+  }
+
+  const visitItem = (item, depth, isRoot = false) => {
+    if (item == null || depth > MAX_DEPTH || visited >= MAX_NODES) return
+    if (typeof item === 'string') {
+      visited += 1
+      pushText(item, depth)
+      const trimmed = item.trim()
+      if (RATE_LIMIT_CODE_RE.test(trimmed) || EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(trimmed)) {
+        targets.push({ code: item })
+      }
+      return
+    }
+    if (typeof item !== 'object') return
+    if (Array.isArray(item)) {
+      for (const entry of item) visitItem(entry, depth + 1, false)
+      return
+    }
+    if (seen.has(item)) return
+    seen.add(item)
+    visited += 1
+    targets.push(item)
+    for (const key of EMBEDDED_ERROR_TEXT_KEYS) pushText(item[key], depth)
+    if (isRoot) return
+    if (item.detail !== null && typeof item.detail === 'object') visitItem(item.detail, depth + 1, false)
+    for (const nested of [item.error, item.details, item.errors, item.data, item.base_resp, item.metadata, item.cause]) {
+      if (nested !== undefined) visitItem(nested, depth + 1, false)
+    }
+  }
+
+  const collectFallbackStrings = (value, depth, isRoot = false, fallbackSeen = new Set()) => {
+    if (value == null || depth > MAX_DEPTH || visited >= MAX_NODES) return
+    if (typeof value === 'string') {
+      if (value.trim() !== '') {
+        visited += 1
+        pushText(value, depth)
+      }
+      return
+    }
+    if (typeof value !== 'object') return
+    if (fallbackSeen.has(value)) return
+    fallbackSeen.add(value)
+    if (Array.isArray(value)) {
+      for (const entry of value) collectFallbackStrings(entry, depth + 1, false, fallbackSeen)
+      return
+    }
+    visited += 1
+    for (const [key, entry] of Object.entries(value)) {
+      if (isRoot && EMBEDDED_ROOT_IGNORED_KEYS.has(key)) continue
+      collectFallbackStrings(entry, depth + 1, false, fallbackSeen)
+    }
+  }
+
+  const visitRoot = (body, depth) => {
+    if (body === null || typeof body !== 'object' || Array.isArray(body) || depth > MAX_DEPTH) return
+    const descBefore = descriptions.length
+    const targetsBefore = targets.length
+    const errors = Array.isArray(body.errors) ? body.errors : []
+    if (body.detail !== null && typeof body.detail === 'object') visitItem(body.detail, depth, false)
+    for (const item of [body.error, body.data, body.base_resp, body.details, ...errors]) {
+      visitItem(item, depth, false)
+    }
+    visitItem(body, depth, true)
+    const extractedText = descriptions.slice(descBefore).some(value => typeof value === 'string' && value.trim() !== '')
+    const extractedSignal = targets.slice(targetsBefore).some(hasStructuredSignal)
+    if (!extractedText && !extractedSignal) collectFallbackStrings(body, depth, true)
+  }
+
+  let cursor = 0
+  for (const { body, start, end } of embeddedJsonObjects(text)) {
+    descriptions.push(text.slice(cursor, start))
+    cursor = end
+    visitRoot(body, 0)
+  }
+  if (!cursor) return { message: text }
+  descriptions.push(text.slice(cursor))
+  const message = descriptions.filter(value => typeof value === 'string' && value.trim()).join('; ')
+  const innerMessage = descriptions.slice(1).filter(value => typeof value === 'string' && value.trim()).join('; ')
+  let status
+  const prefixRateLimit = RATE_LIMIT_TEXT.test(descriptions[0])
+  let rateLimitCode = false
+  let quotaCode = false
+  let contextOverflowCode = false
+  for (const item of targets) {
+    const numeric = [item.status, item.statusCode, item.httpStatusCode, item.code]
+      .find(value => Number.isInteger(value) && value >= 400 && value <= 599)
+    if (numeric === 429) status = 429
+    else if (status === undefined && numeric !== undefined) status = numeric
+    const limit = fieldLimitCode(item, innerMessage)
+    if (limit === 'RATE_LIMIT') rateLimitCode = true
+    if (limit === 'QUOTA') quotaCode = true
+    for (const field of [item.code, item.type, item.status, item.errorCode, item.providerCode]) {
+      if (typeof field !== 'string') continue
+      const trimmed = field.trim()
+      if (trimmed === '') continue
+      if (EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(trimmed)) contextOverflowCode = true
+    }
+  }
+  return { status, rateLimitCode, prefixRateLimit, quotaCode, contextOverflowCode, message }
+}
+
+// A numeric cap alone can be a daily budget. Only an independent overflow
+// clause can disambiguate it from a rate hint in the same provider message.
+function messageLimitCode(text, embedded = embeddedRateLimitInfo(text), structuredRateLimit = false) {
+  const message = embedded.message
+  if (embedded.quotaCode || QUOTA_FAILURE_INDICATOR.test(message) || isBillingPeriodQuotaExhaustion(message)) return 'QUOTA'
+  // Gemini's RESOURCE_EXHAUSTED uses the same quota guidance for periodic
+  // limits. Plain OpenAI exhaustion without a structured rate-limit code or
+  // short refill window is permanent even behind an HTTP 429 / Too Many Requests prefix.
+  if (!embedded.rateLimitCode && !structuredRateLimit && PLAIN_QUOTA_EXHAUSTION.test(message)
+    && !REFILLABLE_LIMIT.test(message)) return 'QUOTA'
+  if (embedded.rateLimitCode || structuredRateLimit || embedded.prefixRateLimit
+    || embedded.status === 429 || httpStatusOfError(undefined, text) === 429) return 'RATE_LIMIT'
+  const hasLimit = hasLimitSignal
+  // A declared throttle can include instructions to shorten the prompt or a model cap.
+  // A separate RPM hint beside a real context overflow is only metadata.
+  if (EXPLICIT_THROTTLE.test(message)) return 'RATE_LIMIT'
+  // A structured context-overflow code outranks bare billing-period/quota words in the
+  // prose unless an explicit 429 or throttle signal above already claimed the failure.
+  if (embedded.contextOverflowCode) return undefined
+  if (!hasLimit(message)) return undefined
+  // A parenthetical throttle note is metadata beside a real overflow clause.
+  const clauses = message.replace(/\([^()]*\)/g, part =>
+    hasLimit(part) && !CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(part)) ? ' ' : part)
+  const overflow = clauses.split(/[.;\n]+/).some(clause =>
+    !hasLimit(clause) && /\b(?:context(?:\b|[_-])|combined\b|total\b)|>\s*[\d,]+|\b(?:prompt|input)\s+(?:is\s+)?too\s+long\b|\btoo\s+many\s+(?:input|prompt|context)\s+tokens\b|\b(?:context|prompt|input)\s+token\s+limit\s+exceeded\b/i.test(clause)
+    && CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(clause)))
+  return overflow ? undefined : 'RATE_LIMIT'
+}
+
+// Inspect the same bounded failure chain for both backoff and hard quota.
+// A wrapper's generic 429 must not hide a more specific quota error below it.
+function rateLimitCodeOf(error) {
+  const seen = new Set()
+  let rateLimited = false
+  let current = error
+  for (let depth = 0; current != null && depth < 8; depth += 1) {
+    if (typeof current === 'string') return messageLimitCode(current) ?? (rateLimited ? 'RATE_LIMIT' : undefined)
+    if (seen.has(current)) break
+    seen.add(current)
+    const outerMessage = [current.message, current.failure?.message, current.details?.message, current.failure?.details?.message]
+      .filter(value => typeof value === 'string').join('\n')
+    const items = [current, current.failure, current.error, current.data, current.data?.error,
+      current.details, current.details?.error, current.failure?.details, current.failure?.details?.error]
+      .filter(item => item !== null && typeof item === 'object')
+    const providerRateLimited = items.some(item => [item.code, item.type, item.status, item.errorCode, item.providerCode]
+      .some(isProviderRateLimitCode))
+    for (const item of items) {
+      if (httpStatusOfError(item) === 429 || item.code === 429) rateLimited = true
+      const limit = fieldLimitCode(item, outerMessage)
+      if (limit === 'QUOTA') return limit
+      if (limit === 'RATE_LIMIT') rateLimited = true
+      if (typeof item.message === 'string') {
+        const code = messageLimitCode(item.message, undefined, providerRateLimited)
+        if (code === 'QUOTA') return code
+        if (code === 'RATE_LIMIT') rateLimited = true
+      }
+    }
+    current = current.cause ?? current.failure?.cause ?? current.error?.cause ?? current.details?.cause
+  }
+  return rateLimited ? 'RATE_LIMIT' : undefined
+}
+
+export function isRateLimitFailure(error) {
+  const message = typeof error === 'string' ? error : error?.message
+  if (httpStatusOfError(error, message) !== 429
+    && (isImageUrlRejection(error, message) || isRequestTooLargeMessage(error, message))) return false
+  return rateLimitCodeOf(error) !== undefined
 }
 
 // A structured 400 whose `param` (or an equivalent path field) points into the
@@ -594,9 +881,11 @@ export function isOffEffortRefusal(failure) {
 
 export function isContextOverflowMessage(message) {
   const text = String(message ?? '')
-  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text) || isOutputConfigLimitMessage(text)) return false
+  if (text === '' || isOutputConfigLimitMessage(text)) return false
   if (BYTE_PAYLOAD_LIMIT.test(text) && !/\btokens?\b/i.test(text)) return false
-  return CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(text))
+  const embedded = embeddedRateLimitInfo(text)
+  if (messageLimitCode(text, embedded)) return false
+  return embedded.contextOverflowCode || CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(embedded.message))
 }
 
 export function isRequestTooLargeMessage(error, message) {
@@ -682,7 +971,13 @@ export function normalizeFailureCode(error) {
     && isImageUrlRejection(error, raw)) return 'INVALID_REQUEST'
   // pi-ai 1.8+ classifies HTTP 413 payload-too-large responses as CONTEXT_WINDOW_EXCEEDED;
   // map byte-size / 413 rejections back to REQUEST_TOO_LARGE so overflow compaction does not spin.
-  if (rawCode === 'CONTEXT_WINDOW_EXCEEDED' && isRequestTooLargeMessage(error, raw)) return REQUEST_TOO_LARGE
+  if (status !== 429 && (rawCode === 'CONTEXT_WINDOW_EXCEEDED' || GENERIC_REQUEST_CODES.has(rawCode) || GENERIC_HTTP_REQUEST_CODE.test(rawCode))
+    && isRequestTooLargeMessage(error, raw)) return REQUEST_TOO_LARGE
+  if (rawCode === 'CONTEXT_WINDOW_EXCEEDED' || rawCode === 'RATE_LIMIT' || rawCode === 'HTTP_429'
+    || (status === 429 && !rawCode.startsWith('LOCAL_AGENT_') && !NON_OVERLOAD_CODES.has(rawCode))) {
+    const limit = rateLimitCodeOf(error)
+    if (limit !== undefined) return limit
+  }
   if (rawCode === 'PI_AI_ERROR' && isOverloadFailure(error)) return 'SERVER'
   if (rawCode === 'LOCAL_AGENT_ERROR') {
     if (isOverloadFailure(error)) return 'LOCAL_AGENT_BUSY'
@@ -691,7 +986,6 @@ export function normalizeFailureCode(error) {
   if (GENERIC_REQUEST_CODES.has(rawCode) || GENERIC_HTTP_REQUEST_CODE.test(rawCode)) {
     if (isToolHistoryInvalidMessage(raw)) return TOOL_HISTORY_INVALID
     if (status !== 429 && isContextOverflowMessage(raw)) return 'CONTEXT_WINDOW_EXCEEDED'
-    if (isRequestTooLargeMessage(error, raw)) return REQUEST_TOO_LARGE
     if (isUnsupportedContentMessage(raw)) return 'UNSUPPORTED_CONTENT'
     if (isUnknownModelMessage(raw)) return 'UNKNOWN_MODEL'
     if (rawCode === 'INVALID_REQUEST' && status === 400 && isInternalMaasFailure(raw)) return 'SERVER'

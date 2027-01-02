@@ -1,13 +1,12 @@
 // Models. Every Bot runs on one model of its own, fixed when it is created and changed
 // only in its settings or by a Main Bot. The team's first Main Bot has none until the
 // user picks one in its chat. The Session keeps the selection durably.
-import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, LlmError, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
 import { normalize, splitRef } from './text.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cache-prefix.js'
 import { isMissingSessionError, ownChatSessions, taskOfSession } from './threads.js'
-import { isOverloadFailure } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, normalizeFailureCode, offEffortRefusalOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { displayNameOf } from './provider-presets.js'
 
@@ -27,7 +26,7 @@ const ADAPTERS_SYNC_MS = 100
 // The DeepSeek account's sign-in grant (dsh-deepseek-account-platform).
 const ACCOUNT_RECORD = 'deepseek-account-platform/default'
 const MALFORMED_TOOL_CODES = new Set(['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'])
-const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', ...MALFORMED_TOOL_CODES])
+const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', 'RATE_LIMIT', ...MALFORMED_TOOL_CODES])
 const MALFORMED_RETRIES = 2
 const SCHEDULED_REQUEST_RETRIES = 2
 const GROUP_OVERLOAD_RETRIES = 3
@@ -67,8 +66,12 @@ function failureCode(failure) {
   const code = failure?.code
   if (typeof code !== 'string' || code === '') return code
   if ((code === 'PI_AI_ERROR' || code === 'SERVER') && GEMINI_MALFORMED.has(failure?.message)) return 'MALFORMED_RESPONSE'
-  if (code === 'PI_AI_ERROR' && isOverloadFailure(failure)) return 'SERVER'
   return normalizeFailureCode(failure)
+}
+
+function correctedLimit(failure, code) {
+  if (failure?.code === code || (code !== 'RATE_LIMIT' && code !== 'QUOTA')) return failure
+  return { ...failure, message: failure.message, code }
 }
 
 // Whether a stored off-refusal record's settings fingerprint still matches the route's
@@ -142,11 +145,11 @@ function retryPolicyOf(ctx, provider) {
   return resolveRetryPolicy(undefined, 'ds-bot')
 }
 
-function retryDelayMs(policy, failure, retry, backoff, random) {
+function retryDelayMs(policy, failure, retry, backoff, random, source) {
   const initialDelayMs = backoff?.initialDelayMs ?? policy.initialDelayMs
   const maxDelayMs = backoff?.maxDelayMs ?? policy.maxDelayMs
   const jitterRatio = backoff?.jitterRatio ?? policy.jitterRatio
-  const providerAfter = failure?.providerRetryAfterMs
+  const providerAfter = failure?.providerRetryAfterMs ?? source?.providerRetryAfterMs
   if (providerAfter !== undefined && Number.isFinite(providerAfter) && providerAfter > 0) {
     if (providerAfter <= maxDelayMs) return providerAfter
     if (policy.mode === 'normal') return undefined
@@ -200,20 +203,49 @@ export async function assembleLlmStream(ctx, options, { signal, backoff, random 
     const assembler = new BlockAssembler()
     let thrown
     try {
-      for await (const chunk of service.stream(request)) assembler.push(chunk)
+      for await (const chunk of service.stream(request)) {
+        if (chunk?.type === 'finish' && chunk.reason?.kind === 'error') {
+          const original = chunk.reason.failure
+          const failure = correctedLimit(original, failureCode(original))
+          if (failure !== original) {
+            assembler.push({ ...chunk, reason: { ...chunk.reason, failure } })
+            continue
+          }
+        }
+        assembler.push(chunk)
+      }
     } catch (error) {
       thrown = error
     }
     if (thrown !== undefined) {
-      const failure = thrown?.failure ?? { code: thrown?.code, message: thrown?.message || String(thrown) }
+      const failure = thrown?.failure ?? thrown
       const code = failureCode(failure) ?? thrown?.code
-      if (fused?.aborted || !TRANSIENT_LLM_CODES.has(code)) throw thrown
-      const policy = retryPolicyOf(ctx, options.provider)
-      if (!canRetryPolicy(policy, code, retry)) throw thrown
-      const delayMs = retryDelayMs(policy, failure, retry, backoff, random)
-      if (delayMs === undefined) throw thrown
-      if (!await waitRetryDelay(delayMs, fused)) throw fused?.reason ?? thrown
-      continue
+      if (!fused?.aborted && TRANSIENT_LLM_CODES.has(code)) {
+        const policy = retryPolicyOf(ctx, options.provider)
+        if (canRetryPolicy(policy, code, retry)) {
+          const delayMs = retryDelayMs(policy, failure, retry, backoff, random, thrown)
+          if (delayMs !== undefined) {
+            if (!await waitRetryDelay(delayMs, fused)) throw fused?.reason ?? thrown
+            continue
+          }
+        }
+      }
+      const corrected = correctedLimit(failure, code)
+      if (corrected === failure) throw thrown
+      // Keep a plain writable Error's identity and Retry-After on terminal
+      // throws only. Never modify a provider's structured or frozen failure.
+      if (failure === thrown && thrown instanceof Error && Object.getOwnPropertyDescriptor(thrown, 'code')?.writable) {
+        thrown.code = code
+        throw thrown
+      }
+      const replacement = thrown instanceof LlmError
+        ? LlmError.fromFailure(corrected, { cause: thrown })
+        : Object.assign(new Error(thrown.message ?? failure.message, { cause: thrown }), { code, failure: corrected })
+      for (const key of ['providerRetryAfterMs', 'secretsStaleRetry']) {
+        const value = thrown?.[key] ?? failure?.[key]
+        if (value !== undefined && replacement[key] === undefined) replacement[key] = value
+      }
+      throw replacement
     }
     const finish = assembler.finish
     if (finish.kind !== 'error' || fused?.aborted) return assembler
@@ -794,9 +826,12 @@ export function install(rt) {
       singleToolRetries.set(signal, agent.id)
     }
   }
-  onAgentRequestFailure(ctx, async (payload, next, { failure, provider, withFailure }) => {
+  onAgentRequestFailure(ctx, async (payload, proceed, { failure, provider, withFailure }) => {
     const { agent, turn, step, signal } = payload
     const code = failureCode(failure)
+    // Expose the corrected code only while downstream retry middleware runs.
+    const corrected = correctedLimit(failure, code)
+    const next = corrected === failure ? proceed : () => withFailure(corrected, proceed)
     const captured = stepSelections.get(agent?.id)
     const stepSnapshot = captured?.turn === turn && captured?.step === step ? captured : undefined
     const failedConfig = (payload.modelSelection?.provider && payload.modelSelection?.model ? payload.modelSelection : undefined)

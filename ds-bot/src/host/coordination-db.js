@@ -11,6 +11,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isSqliteBusyError } from './errors.js'
 import { homeLock, processStartDefault } from './home-lock.js'
+import { normalizeFailureCode } from './overload.js'
 import { terminalWorkResultText } from './work-result.js'
 import { WORKER_SCHEMA, workerJournal } from './worker-journal.js'
 
@@ -73,7 +74,8 @@ const PERMANENT_FAILURE_CODES = new Set([
   'TOOL_HISTORY_INVALID', 'HOSTED_ENGINE_ROUTE',
 ])
 const PERMANENT_HTTP_STATUSES = new Set([400, 401, 402, 403, 404, 422])
-const PERMANENT_FAILURE_MESSAGE = /(?:insufficient[_ -]?quota|billing|invalid[_ -]?api[_ -]?key|invalid model)/i
+const PERMANENT_FAILURE_MESSAGE = /(?:insufficient[_ -]?quota|billing)/i
+const INVALID_KEY_OR_MODEL = /invalid[_ -]?api[_ -]?key|invalid[_ -]?model/i
 
 const httpStatusOfFailure = (failure) => {
   if (Number.isInteger(failure?.status)) return failure.status
@@ -96,12 +98,21 @@ export const isPermanentTurnFailure = (failure) => {
   const code = failure?.code
   if (typeof code === 'string' && PERMANENT_FAILURE_CODES.has(code)) return true
   if (PERMANENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
-  return PERMANENT_FAILURE_MESSAGE.test(failureTextOf(failure))
+  // A 429 may include a billing help link even when the request can retry.
+  const text = failureTextOf(failure)
+  if (INVALID_KEY_OR_MODEL.test(text)) return true
+  const normalized = normalizeFailureCode(failure)
+  if (normalized === 'QUOTA' || normalized === 'REQUEST_TOO_LARGE') return true
+  if (normalized === 'RATE_LIMIT') return false
+  return PERMANENT_FAILURE_MESSAGE.test(text)
 }
 
 export const isTransientTurnFailure = (failure) => {
-  const code = failure?.code
-  if (typeof code !== 'string' || code === '' || BLOCKING_FAILURE_CODES.has(code) || code === 'CONTEXT_WINDOW_EXCEEDED') return false
+  const rawCode = failure?.code
+  if (typeof rawCode !== 'string' || rawCode === '') return false
+  const normalized = normalizeFailureCode(failure)
+  const code = normalized === 'RATE_LIMIT' || normalized === 'QUOTA' ? normalized : rawCode
+  if (BLOCKING_FAILURE_CODES.has(code) || code === 'CONTEXT_WINDOW_EXCEEDED') return false
   if (isPermanentTurnFailure(failure)) return false
   if (TRANSIENT_FAILURE_CODES.has(code) || TRANSIENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
   return TRANSIENT_CAPACITY_MESSAGE.test(failure?.message ?? '')
