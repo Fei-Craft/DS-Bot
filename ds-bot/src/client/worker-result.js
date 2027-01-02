@@ -5,10 +5,10 @@ import { MarkdownText } from './dsh-primitives.js'
 import { isVisibleWorkerReceipt } from './transcript-compaction.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewFields, useCardAction } from './ui/deep-view-blocks.js'
-import { asksUser, workerState, workerSummary } from './worker-model.js'
+import { asksUser, faceState, workerState, workerSummary } from './worker-model.js'
 import { WorkerFiles } from './worker-view.js'
-import { WorkSource } from './work-source.js'
-export { WorkerIslandPod } from './worker-island.js'
+import { WorkerFace, WorkSource } from './work-source.js'
+export { WorkerPillStatus } from './worker-island.js'
 export { WorkerDetail, WorkerInspectorView } from './worker-view.js'
 
 const detailsAction = (worker, sessionId, actions) => (typeof actions.openWorker === 'function'
@@ -29,6 +29,7 @@ function WorkerReply({ botId, worker, actions, readOnly, sessionId }) {
   const { summary, gap } = worker.report
   return h('div', { className: 'bt-q-inline' },
     h(DeepView, {
+      icon: worker.look && h(WorkerFace, { id: worker.id, look: worker.look, size: 36, state: 'alert' }),
       title: summary, busy, error,
       detail: h(Fragment, null,
         h(WorkSource, { title: worker.title, onOpen: actions.openWorker && (() => actions.openWorker(sessionId, worker)) }),
@@ -65,6 +66,7 @@ function WorkerResult({ botId, worker, actions, sessionId, rowKey, rowSession })
   },
     h(DeepView, {
       settled: true, wide: true, title: worker.title,
+      icon: worker.look && h(WorkerFace, { id: worker.id, look: worker.look, size: 22, state: faceState(tone) }),
       checked: tone === 'done', checkedLabel: t(label),
       badge: tone === 'done' ? null : h('span', { className: 'bt-q-badge' }, t(label)),
       headerAction: detailsAction(worker, sessionId, actions),

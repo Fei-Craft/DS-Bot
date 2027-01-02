@@ -33,7 +33,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
-import { normalizeWorkerConfig } from './worker-routing.js'
+import { changeWorkerConfig, normalizeWorkerConfig } from './worker-routing.js'
 import { resolvedViewsRoutes } from './resolved-views.js'
 import { LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS, install as installLiveVersions } from './live-versions.js'
 import { initiativeRoutes } from './initiative.js'
@@ -1147,26 +1147,49 @@ export function install(rt) {
       if (rt.isLocalAgentRef?.(ref)) throw invalid('Choose a model API for approval review')
       approvalModel = ref ? await rt.resolveModel(ref) : undefined
     }
-    const before = structuredClone(state.prefs)
+    const hasWorkerUpdate = body.workerConfig !== undefined || body.workerChange !== undefined
     let secretChanges
-    try {
-      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
-    } catch (error) {
-      for (const key of Object.keys(state.prefs)) delete state.prefs[key]
-      Object.assign(state.prefs, before)
-      throw error
+    let addedWorkerRefs = []
+    if (!hasWorkerUpdate) {
+      const before = structuredClone(state.prefs)
+      try {
+        secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
+      } catch (error) {
+        for (const key of Object.keys(state.prefs)) delete state.prefs[key]
+        Object.assign(state.prefs, before)
+        throw error
+      }
+      const grantChanged = (before.botEscalationGrant === true) !== (state.prefs.botEscalationGrant === true)
+      if (grantChanged || secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
+      if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
+      if (before.learning !== state.prefs.learning) rt.learningChanged?.()
+      if (grantChanged) {
+        rt.syncScopedTools?.()
+        rt.notifyLocalAgentToolsChanged?.()
+      }
+      // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
+      await rt.save()
+    } else {
+      const saved = await saveTransactionalPrefs(() => applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests))
+      secretChanges = saved.secretChanges
+      addedWorkerRefs = saved.addedWorkerRefs
+      if (saved.grantChanged || secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
+      if (saved.memoryReviewChanged) rt.memoryReviewChanged?.()
+      if (saved.learningChanged) rt.learningChanged?.()
+      if (saved.grantChanged) {
+        rt.syncScopedTools?.()
+        rt.notifyLocalAgentToolsChanged?.()
+      }
     }
-    if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
-    if (before.learning !== state.prefs.learning) rt.learningChanged?.()
-    const grantChanged = (before.botEscalationGrant === true) !== (state.prefs.botEscalationGrant === true)
-    if (grantChanged || secretChanges.approvalModelUpdated) rt.cancelApprovalReviews?.({})
-    if (grantChanged) {
-      rt.syncScopedTools?.()
-      rt.notifyLocalAgentToolsChanged?.()
+    if (hasWorkerUpdate) {
+      rt.syncLocalAgentRoutes?.()
+      if (addedWorkerRefs.length > 0 && typeof rt.cachedCatalog === 'function' && typeof rt.dropCatalog === 'function') {
+        const cached = new Map((rt.cachedCatalog() ?? []).map(entry => [entry.ref, entry]))
+        if (addedWorkerRefs.some(ref => cached.has(ref) && cached.get(ref)?.reasoning === undefined)) {
+          rt.dropCatalog()
+        }
+      }
     }
-    // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
-    await rt.save()
-    if (body.workerConfig !== undefined) rt.syncLocalAgentRoutes?.()
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
       rt.onSecretPrefsChanged?.({
         shellModeChanged: secretChanges.secretShellModeChanged,
@@ -1175,6 +1198,61 @@ export function install(rt) {
     }
     if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
     if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
+  }
+
+  const workerModelRefs = config => [
+    config?.defaultModel,
+    ...(config?.profiles ?? []).map(profile => profile.model),
+  ].filter(Boolean)
+
+  // Worker updates (incremental `workerChange` or full `workerConfig`) serialize on store.js's
+  // write queue so concurrent saves never overwrite each other, failed writes never linger in
+  // memory, and `commit` only writes pre-computed fields (so it can never throw after rename).
+  async function saveTransactionalPrefs(apply) {
+    const DELETE = Symbol('delete')
+    let stagedDiff = []
+    let secretChanges
+    let addedWorkerRefs = []
+    let memoryReviewChanged = false
+    let learningChanged = false
+    let grantChanged = false
+    const restorePrefs = (snapshot) => {
+      for (const key of Object.keys(state.prefs)) delete state.prefs[key]
+      Object.assign(state.prefs, snapshot)
+    }
+    await rt.save({
+      required: true,
+      stage: () => {
+        const before = structuredClone(state.prefs)
+        const prevRefs = new Set(workerModelRefs(before.workerConfig))
+        try {
+          secretChanges = apply()
+        } catch (error) {
+          restorePrefs(before)
+          throw error
+        }
+        const diff = []
+        const keys = new Set([...Object.keys(before), ...Object.keys(state.prefs)])
+        for (const key of keys) {
+          if (JSON.stringify(before[key]) !== JSON.stringify(state.prefs[key])) {
+            diff.push([key, state.prefs[key] === undefined ? DELETE : structuredClone(state.prefs[key])])
+          }
+        }
+        stagedDiff = diff
+        addedWorkerRefs = workerModelRefs(state.prefs.workerConfig).filter(ref => !prevRefs.has(ref))
+        memoryReviewChanged = before.memoryReview !== state.prefs.memoryReview
+        learningChanged = before.learning !== state.prefs.learning
+        grantChanged = (before.botEscalationGrant === true) !== (state.prefs.botEscalationGrant === true)
+        return () => restorePrefs(before)
+      },
+      commit: () => {
+        for (const [key, value] of stagedDiff) {
+          if (value === DELETE) delete state.prefs[key]
+          else state.prefs[key] = value
+        }
+      },
+    })
+    return { secretChanges, addedWorkerRefs, memoryReviewChanged, learningChanged, grantChanged }
   }
 
   // The model new Bots start on when a create names none. It resolves now, so the
@@ -1380,8 +1458,9 @@ export function install(rt) {
       }
       secretProvidersChanged = JSON.stringify(state.prefs.secretProviders ?? {}) !== prevJson
     }
-    const approvalModelUpdated = body.approvalModel !== undefined && (requests.approvalModel === undefined || requests.approvalModel === modelRequests.approvalModel)
-    if (approvalModelUpdated) {
+    let approvalModelChanged = false
+    if (body.approvalModel !== undefined && (requests.approvalModel === undefined || requests.approvalModel === modelRequests.approvalModel)) {
+      approvalModelChanged = true
       if (approvalModel) state.prefs.approvalModel = approvalModel
       else delete state.prefs.approvalModel
     }
@@ -1390,9 +1469,11 @@ export function install(rt) {
       else if (body.botEscalationGrant === false || body.botEscalationGrant === null) delete state.prefs.botEscalationGrant
       else throw invalid('Bot-to-Bot workspace-write grants must be on or off')
     }
-    if (body.workerConfig !== undefined) {
+    if (body.workerConfig !== undefined || body.workerChange !== undefined) {
       try {
-        const config = normalizeWorkerConfig(body.workerConfig)
+        const config = body.workerChange !== undefined
+          ? changeWorkerConfig(state.prefs.workerConfig, body.workerChange)
+          : normalizeWorkerConfig(body.workerConfig)
         if (config) state.prefs.workerConfig = config
         else delete state.prefs.workerConfig
       } catch (error) {
@@ -1400,7 +1481,7 @@ export function install(rt) {
       }
     }
     rt.appearancePrefs(body)
-    return { secretShellModeChanged, secretProvidersChanged, approvalModelUpdated }
+    return { secretShellModeChanged, secretProvidersChanged, approvalModelChanged }
   }
 
   const handle = async (endpoint, payload, signal, metaOrRemote = false) => {

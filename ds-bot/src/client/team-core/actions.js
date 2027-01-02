@@ -165,15 +165,15 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openExchange: (a, b) => { if (a && b) ui.set(state => ({ ...state, exchange: [a, b] })) },
     openVoice: (id) => { if (id) ui.set(state => ({ ...state, voice: id, menu: null })) },
     closeVoice: () => { ui.set(state => (state.voice ? { ...state, voice: null } : state)) },
-    toggleDetails: (id, force) => {
+    toggleDetails: (id, force, tab = null) => {
       ui.set((state) => {
         const snap = roster.getSnapshot()
         const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id)
         const details = force || !sameSubject || state.view !== 'details' ? id : null
         // A folded panel is open but not shown: its opener then means "show it"
         // (the column yields it room), not "close it".
-        if (details === null && panelFolded?.('details') === true) return { ...state, renaming: false, tab: null, details: id, view: 'details', panelYield: true }
-        return { ...state, renaming: false, tab: null, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
+        if (details === null && panelFolded?.('details') === true) return { ...state, renaming: false, tab, details: id, view: 'details', panelYield: true }
+        return { ...state, renaming: false, tab: details === null ? null : tab, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
       })
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -1751,9 +1751,9 @@ export function assembleTeamActions({
       const empty = view === 'task' || (view === 'workspace' && !rightPanel?.tabs?.length)
       ui.set(state => ({ ...state, inbox: false, details: id, view: empty ? 'details' : view, side, worker, fileTab, task: null, renaming: false, tab: null, panelYield: true }))
     },
-    toggleDetails: (id, force) => {
+    toggleDetails: (id, force, tab = null) => {
       browserCtrl.cancelPendingOpen?.()
-      baseActions.toggleDetails(id, force)
+      baseActions.toggleDetails(id, force, tab)
       host.afterToggleDetails?.()
     },
     setPanelView: (view) => {

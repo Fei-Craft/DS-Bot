@@ -5,6 +5,7 @@
 
 export const IMAGE_LIMIT = 20 * 1024 * 1024
 export const FILE_LIMIT = 50 * 1024 * 1024
+export const JSON_LIMIT = 4 * 1024 * 1024
 export const MEDIA_TIMEOUT_MS = 20_000
 
 export function mediaSignal(signal, timeoutMs = MEDIA_TIMEOUT_MS) {
@@ -95,19 +96,52 @@ export async function fetchWithDeadline(fetchImpl, url, init, consume, timeoutMs
   }
 }
 
-// Reads and parses a JSON response body while keeping transport/abort/timeout
-// errors distinct from JSON syntax errors: a TimeoutError or AbortError from a
-// stalled body read is NEVER swallowed into `{}` even when `allowInvalid` is
-// true (e.g. for HTML 502 error pages).
-export async function readJson(response, { allowInvalid = false, signal } = {}) {
-  const raw = typeof response.text === 'function'
-    ? await raceSignal(response.text(), signal)
-    : undefined
-  if (signal?.aborted) throw signal.reason
+const utf8Decoder = new TextDecoder('utf-8')
+
+function jsonOverLimitError(limit) {
+  return Object.assign(new Error(`JSON response exceeded ${limit} byte cap`), { overLimit: true })
+}
+
+// Reads and parses a JSON response body while bounding memory via
+// `readCappedBytes` (default `JSON_LIMIT = 4 MiB`) and keeping
+// transport/abort/timeout/over-limit errors distinct from JSON syntax errors:
+// none of those are ever swallowed into `{}` even when `allowInvalid` is true.
+export async function readJson(response, { allowInvalid = false, signal, limit = JSON_LIMIT } = {}) {
+  if (signal?.aborted) {
+    await discardBody(response)
+    throw signal.reason
+  }
+  let raw
+  if (response.body && typeof response.body.getReader === 'function') {
+    const got = await readCappedBytes(response, limit, signal)
+    if (got.overLimit) throw jsonOverLimitError(limit)
+    raw = utf8Decoder.decode(got.bytes)
+  } else {
+    const declared = Number(response.headers?.get?.('content-length'))
+    if (Number.isFinite(declared) && declared > limit) {
+      await discardBody(response)
+      throw jsonOverLimitError(limit)
+    }
+    if (typeof response.text === 'function') {
+      raw = await raceSignal(response.text(), signal)
+      if (signal?.aborted) throw signal.reason
+      if (Buffer.byteLength(raw, 'utf8') > limit) throw jsonOverLimitError(limit)
+    } else if (typeof response.arrayBuffer === 'function') {
+      const got = await readCappedBytes(response, limit, signal)
+      if (got.overLimit) throw jsonOverLimitError(limit)
+      raw = utf8Decoder.decode(got.bytes)
+    }
+  }
   if (raw === undefined) {
     try {
       const value = await raceSignal(response.json(), signal)
       if (signal?.aborted) throw signal.reason
+      if (value !== undefined) {
+        const serialized = JSON.stringify(value)
+        if (serialized !== undefined && Buffer.byteLength(serialized, 'utf8') > limit) {
+          throw jsonOverLimitError(limit)
+        }
+      }
       return { ok: true, value }
     } catch (error) {
       if (signal?.aborted) throw signal.reason
