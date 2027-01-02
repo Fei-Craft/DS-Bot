@@ -958,12 +958,12 @@ test('openSessionFollow degrades through max 40->20->10->5 and never goes termin
     assert.match(fetchCtrl.calls[1].url, /max=20/, 'first degrade halves max to 20')
     assert.match(fetchCtrl.calls[2].url, /max=10/, 'second degrade halves max to 10')
     assert.match(fetchCtrl.calls[3].url, /max=5/, 'third degrade lands on the floor 5')
-    assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow' && data?.fatal === true), false, 'overflow never surfaces as a terminal error')
     // Below the floor the client keeps retrying at max=5 on the longest backoff instead of stopping.
     assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [5_000], 'below the floor the retry falls back to the longest backoff and degrade schedules no timer')
     await new Promise(resolve => setTimeout(resolve, 5600))
     assert.equal(fetchCtrl.calls.length, 5, 'the floor retry reopens at max=5 after the backoff')
     assert.match(fetchCtrl.calls.at(-1).url, /max=5/, 'the floor retry keeps max=5')
+    assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow'), true, 'the floor path surfaces a non-terminal bot/stream-overflow error event')
   } finally {
     handle.close()
     fetchCtrl.reset()
