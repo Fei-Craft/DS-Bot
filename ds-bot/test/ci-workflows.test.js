@@ -733,6 +733,59 @@ describe('Fork PR review relaying', () => {
     assert.equal(fixture.labels.has('review/changes-requested'), true)
   })
 
+  it('preserves a pre-existing push-applied review/re-review label when a concurrent fork re-review is dismissed', async () => {
+    const fixture = forkReviewFixture('re-review')
+    fixture.labels.clear()
+    fixture.labels.add('review/re-review')
+    fixture.timeline.push({
+      event: 'labeled',
+      actor: { type: 'Bot' },
+      label: { name: 'review/re-review' },
+      created_at: '2026-12-14T05:30:00Z',
+    })
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const originalListLabels = fixture.github.rest.issues.listLabelsOnIssue
+    let labelCalls = 0
+    fixture.github.rest.issues.listLabelsOnIssue = async (params) => {
+      labelCalls += 1
+      const res = await originalListLabels(params)
+      if (labelCalls === 1) {
+        fixture.review.state = 'DISMISSED'
+      }
+      return res
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.equal(fixture.labels.has('review/re-review'), true)
+  })
+
+  it('restores a maintainer manual verdict set before review submission when a fork re-review is dismissed during sync', async () => {
+    const fixture = forkReviewFixture('re-review')
+    fixture.labels.clear()
+    fixture.labels.add('review/needs-decision')
+    fixture.timeline.push({
+      event: 'labeled',
+      actor: { type: 'User' },
+      label: { name: 'review/needs-decision' },
+      created_at: '2026-12-14T05:30:00Z',
+    })
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const originalAddLabels = fixture.github.rest.issues.addLabels
+    let dismissed = false
+    fixture.github.rest.issues.addLabels = async (params) => {
+      const res = await originalAddLabels(params)
+      if (!dismissed) {
+        dismissed = true
+        fixture.review.state = 'DISMISSED'
+      }
+      return res
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.equal(fixture.labels.has('review/re-review'), false)
+    assert.equal(fixture.labels.has('review/needs-decision'), true)
+  })
+
   it('adopts a newer valid fork review even when the surviving evicted review was dismissed or superseded by a head push', async () => {
     const fixture = forkReviewFixture('approved')
     const receipt = await resolveForkReview(fixture)

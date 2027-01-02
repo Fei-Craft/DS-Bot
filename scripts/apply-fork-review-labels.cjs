@@ -230,6 +230,7 @@ function getLabelBacking({ reviews, comments, timeline, headSha, excludedReviewI
     ),
     backedStatus,
     backedReviewedBy,
+    latestDecisionTime: latestDecision && latestDecision.backed ? latestDecision.time : -Infinity,
   };
 }
 
@@ -431,24 +432,55 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
 
   const manualStatusState = new Map();
   let lastManualLabeledStatus = null;
+  const priorManualLabeledAt = new Map();
   for (const event of postTimeline) {
-    if (!(Date.parse(event.created_at) >= liveTarget.submittedAt)) continue;
-    if (event.actor?.type !== 'User') continue;
+    const time = Date.parse(event.created_at);
+    if (event.event === 'base_ref_changed' || event.event === 'head_ref_force_pushed') {
+      priorManualLabeledAt.clear();
+      continue;
+    }
     if (event.event !== 'labeled' && event.event !== 'unlabeled') continue;
     const name = event.label?.name;
     if (!REVIEW_STATUS_LABELS.includes(name)) continue;
-    manualStatusState.set(name, event.event);
-    if (event.event === 'labeled') {
-      lastManualLabeledStatus = name;
-    } else if (lastManualLabeledStatus === name) {
-      lastManualLabeledStatus = null;
+    if (event.actor?.type === 'User') {
+      if (event.event === 'labeled') {
+        priorManualLabeledAt.set(name, Number.isFinite(time) ? time : 0);
+      } else {
+        priorManualLabeledAt.delete(name);
+      }
+      if (time >= liveTarget.submittedAt) {
+        manualStatusState.set(name, event.event);
+        if (event.event === 'labeled') {
+          lastManualLabeledStatus = name;
+        } else if (lastManualLabeledStatus === name) {
+          lastManualLabeledStatus = null;
+        }
+      }
+    } else if (event.event === 'labeled') {
+      priorManualLabeledAt.delete(name);
+    }
+  }
+  let priorManualStatus = null;
+  let priorManualTime = -Infinity;
+  for (const [name, time] of priorManualLabeledAt) {
+    if (
+      name !== liveTarget.marker.status &&
+      removedByRelay.has(name) &&
+      time > backing.latestDecisionTime &&
+      time >= priorManualTime
+    ) {
+      priorManualStatus = name;
+      priorManualTime = time;
     }
   }
   const manualLabeledStatus = manualStatusState.get(liveTarget.marker.status) === 'labeled';
   const current = await getCurrentLabels(owner, repo, pullNumber);
   const rollbackRemove = [];
+  const shouldRemoveStatus = liveTarget.marker.status === 'review/re-review'
+    ? addedByRelay.has(liveTarget.marker.status)
+    : (addedByRelay.has(liveTarget.marker.status) || statusInvalidated);
   if (
-    (addedByRelay.has(liveTarget.marker.status) || statusInvalidated) &&
+    shouldRemoveStatus &&
     !backing.statusBacked &&
     !manualLabeledStatus
   ) {
@@ -480,6 +512,12 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
     !hasRemainingStatus
   ) {
     rollbackAdd.push(backing.backedStatus);
+  } else if (
+    priorManualStatus &&
+    !current.has(priorManualStatus) &&
+    !hasRemainingStatus
+  ) {
+    rollbackAdd.push(priorManualStatus);
   }
   if (liveTarget.marker.status === 'review/re-review' && rollbackRemove.includes('review/re-review')) {
     for (const label of backing.backedReviewedBy) {
