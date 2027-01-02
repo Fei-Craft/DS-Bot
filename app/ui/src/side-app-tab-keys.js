@@ -28,19 +28,10 @@ export function isSurfaceReloadKeyEvent(event, mac) {
 // entries and falls back to the first built-in tab when the shared active tab is a plugin.
 export function sideAppVisibleWorkspaceTab(panel) {
   if (!panel || typeof panel !== 'object') return null
-  const ids = Array.isArray(panel.tabs)
-    ? panel.tabs.filter(id => typeof id === 'string' && id !== '')
-    : (typeof panel.tab === 'string' && panel.tab !== '' ? [panel.tab] : [])
+  const ids = Array.isArray(panel.tabs) ? panel.tabs.filter(id => id && typeof id === 'string') : (panel.tab && typeof panel.tab === 'string' ? [panel.tab] : [])
   const previews = panel.previews && typeof panel.previews === 'object' ? panel.previews : {}
-  const eligible = (id) => {
-    if (id === 'files' || id === 'terminal') return true
-    if (id === 'changes') return Boolean(panel.changes)
-    if (id === 'preview') return Boolean(previews.preview?.path) || Boolean(panel.file)
-    if (id.startsWith('preview:')) return Boolean(previews[id]?.path)
-    return false
-  }
-  if (typeof panel.tab === 'string' && ids.includes(panel.tab) && eligible(panel.tab)) return panel.tab
-  return ids.find(eligible) ?? null
+  const ok = id => id === 'files' || id === 'terminal' || (id === 'changes' ? !!panel.changes : id === 'preview' ? !!(previews.preview?.path || panel.file) : id.startsWith('preview:') && !!previews[id]?.path)
+  return ids.includes(panel.tab) && ok(panel.tab) ? panel.tab : (ids.find(ok) ?? null)
 }
 
 // Exact PanelStrip tab key for a closable detached Side App tab, or null when the view

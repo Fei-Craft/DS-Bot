@@ -147009,7 +147009,10 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
     };
     const cancelDrag = () => {
       cleanup();
-      if (workbench) chatRoom.setWorkbenchLeft(null);
+      if (workbench) {
+        panel?.style.removeProperty("--bt-workbench-chat");
+        chatRoom.setWorkbenchLeft(null);
+      }
       chatRoom.hold(false);
       setDragging(false);
     };
@@ -147087,7 +147090,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
       "data-dragging": dragging || void 0,
       "data-overlay": covers || void 0,
       "data-mode": placement,
-      style: { "--bt-panel-w": `${panelWidth}px`, "--bt-workbench-chat": `${chatWidth}px`, "--bt-left-inset": fixedColumn === void 0 ? void 0 : `${fixedColumn}px` },
+      style: { "--bt-panel-w": `${panelWidth}px`, "--bt-workbench-chat": placement === "workbench" && !covers && !leaving ? `${chatWidth}px` : void 0, "--bt-left-inset": fixedColumn === void 0 ? void 0 : `${fixedColumn}px` },
       onTransitionEnd: (event) => {
         if (!leaving && event.target === event.currentTarget && event.propertyName === "transform") setLanded(true);
       }

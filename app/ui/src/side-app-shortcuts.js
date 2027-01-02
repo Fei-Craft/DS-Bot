@@ -74,13 +74,33 @@ export function handleRemoteClosePanelTab({ message, latestState, renderedState,
   return false
 }
 
+export function handleRemoteCloseTerminal({ message, latestState, renderedState, actions, closeActiveTerminal, closeActivePanelTab } = {}) {
+  const subjectId = typeof message?.subjectId === 'string' && message.subjectId !== '' ? message.subjectId : null
+  if (message?.expectedKey !== 'ws:terminal' || subjectId === null) return false
+  const state = latestState ?? renderedState
+  if (!state?.pane?.id || state.pane.id !== subjectId) return false
+  if (state.pane.view !== 'workspace' || sideAppVisibleWorkspaceTab(state.panel) !== 'terminal') return false
+  const targetSessionId = typeof message?.sessionId === 'string' && message.sessionId !== ''
+    ? message.sessionId
+    : (typeof state.sessionId === 'string' && state.sessionId !== '' ? state.sessionId : null)
+  const renderedMatches = renderedState?.pane?.id === subjectId
+    && renderedState?.pane?.view === 'workspace'
+    && sideAppVisibleWorkspaceTab(renderedState.panel) === 'terminal'
+    && (targetSessionId === null || (renderedState.sessionId ?? null) === targetSessionId)
+  const result = renderedMatches ? closeActiveTerminal?.(targetSessionId) : undefined
+  if (result === 'closed-subtab') return true
+  if (closeActivePanelTab?.('ws:terminal', subjectId) === true) return true
+  actions?.closeWorkspaceTab?.('terminal')
+  return true
+}
+
 export function closeSideAppSurface({ state, actions, closeActiveTerminal, closeActivePanelTab } = {}) {
   const pane = state?.pane
   if (!pane?.id) return false
   if (pane.view === 'workspace') {
     const tab = sideAppVisibleWorkspaceTab(state.panel)
     if (tab === 'terminal') {
-      const result = closeActiveTerminal?.()
+      const result = closeActiveTerminal?.(state.sessionId ?? null)
       if (result === 'closed-subtab' || closeActivePanelTab?.('ws:terminal', pane.id) === true) return true
       actions?.closeWorkspaceTab?.('terminal')
       return true
@@ -114,8 +134,12 @@ export function closeSideAppSurface({ state, actions, closeActiveTerminal, close
   }
   const expectedKey = sideAppCloseTabKey({ view: pane.view, fileTab: pane.fileTab })
   if (expectedKey !== null && closeActivePanelTab?.(expectedKey, pane.id) === true) return true
-  if (pane.fileTab && typeof actions?.closeSideAppTab === 'function') {
-    actions.closeSideAppTab(pane.id, pane.fileTab)
+  if (expectedKey?.startsWith('file:') && typeof actions?.closeSideAppTab === 'function') {
+    actions.closeSideAppTab(pane.id, expectedKey.slice('file:'.length))
+    return true
+  }
+  if (expectedKey?.startsWith('app:') && typeof actions?.setPanelView === 'function') {
+    actions.setPanelView('details')
     return true
   }
   actions?.closePanel?.()

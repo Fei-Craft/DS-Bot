@@ -1560,7 +1560,10 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     }
     const cancelDrag = () => {
       cleanup()
-      if (workbench) chatRoom.setWorkbenchLeft(null)
+      if (workbench) {
+        panel?.style.removeProperty('--bt-workbench-chat')
+        chatRoom.setWorkbenchLeft(null)
+      }
       chatRoom.hold(false)
       setDragging(false)
     }
@@ -1625,7 +1628,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     'aria-label': viewLabel,
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || covered || undefined, 'data-settling': settling || undefined,
     'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': covers || undefined, 'data-mode': placement,
-    style: { '--bt-panel-w': `${panelWidth}px`, '--bt-workbench-chat': `${chatWidth}px`, '--bt-left-inset': fixedColumn === undefined ? undefined : `${fixedColumn}px` },
+    style: { '--bt-panel-w': `${panelWidth}px`, '--bt-workbench-chat': placement === 'workbench' && !covers && !leaving ? `${chatWidth}px` : undefined, '--bt-left-inset': fixedColumn === undefined ? undefined : `${fixedColumn}px` },
     onTransitionEnd: (event) => { if (!leaving && event.target === event.currentTarget && event.propertyName === 'transform') setLanded(true) },
   },
     leaving || covers || placement === 'fullscreen' || placement === 'window' ? null : h('div', {

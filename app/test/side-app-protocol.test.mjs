@@ -1002,7 +1002,10 @@ test('SideAppCoordinator bridges close-terminal command and closes an open() tha
       const trailing = main2.sent.slice(beforeSwitch)
       assert.ok(trailing.length >= 2, 'pending snapshot is flushed before close-terminal')
       assert.equal(trailing.at(-2).payload.tab, 'terminal')
-      assert.deepEqual(trailing.at(-1), { generation: 1, payload: { command: 'close-terminal' } })
+      assert.deepEqual(trailing.at(-1), {
+        generation: 1,
+        payload: { command: 'close-terminal', subjectId: 'b1', expectedKey: 'ws:terminal', sessionId: 's1' },
+      })
       await view2.unmount()
       assert.equal(closeActiveTerminalRef.current, null, 'unmount clears the terminal close delegate')
     } finally {
@@ -1123,6 +1126,77 @@ test('remote close-panel-tab receiver never deletes a still-rendered side chat w
     renderedState,
     actions,
     closeActivePanelTab: staleStripClose,
+  }), false)
+  assert.deepEqual(calls, [])
+})
+
+test('remote close-terminal receiver guards subject/session so switching sessions never closes previous session terminal sub-tabs', async () => {
+  const { handleRemoteCloseTerminal } = await import('../ui/src/side-app-shortcuts.js')
+  const calls = []
+  const actions = {
+    closeWorkspaceTab: tab => calls.push(['closeWorkspaceTab', tab]),
+  }
+  const renderedState = {
+    pane: { id: 'b1', view: 'workspace' },
+    sessionId: 's-b1',
+    panel: { tab: 'terminal', tabs: ['files', 'terminal'] },
+  }
+  const latestState = {
+    pane: { id: 'b2', view: 'workspace' },
+    sessionId: 's-b2',
+    panel: { tab: 'terminal', tabs: ['files', 'terminal'] },
+  }
+
+  // Bot A's terminal sub-tabs are still rendered while latest snapshot + command target Bot B:
+  // closeActiveTerminal MUST NOT run on Bot A; strip rejects subject mismatch and fallback closes Bot B's workspace terminal tab.
+  assert.equal(handleRemoteCloseTerminal({
+    message: { command: 'close-terminal', subjectId: 'b2', expectedKey: 'ws:terminal', sessionId: 's-b2' },
+    latestState,
+    renderedState,
+    actions,
+    closeActiveTerminal: sid => { calls.push(['closeActiveTerminal', sid]); return 'closed-subtab' },
+    closeActivePanelTab: (key, subjectId) => {
+      if (subjectId !== 'b1') return false
+      calls.push(['strip', key, subjectId])
+      return true
+    },
+  }), true)
+  assert.deepEqual(calls, [['closeWorkspaceTab', 'terminal']])
+
+  // When rendered state matches subject + session, closeActiveTerminal closes the sub-tab cleanly.
+  calls.length = 0
+  assert.equal(handleRemoteCloseTerminal({
+    message: { command: 'close-terminal', subjectId: 'b2', expectedKey: 'ws:terminal', sessionId: 's-b2' },
+    latestState,
+    renderedState: latestState,
+    actions,
+    closeActiveTerminal: sid => { calls.push(['closeActiveTerminal', sid]); return 'closed-subtab' },
+    closeActivePanelTab: () => { calls.push(['strip']); return true },
+  }), true)
+  assert.deepEqual(calls, [['closeActiveTerminal', 's-b2']])
+
+  // Missing subject, missing/wrong key, or stale subject command is ignored completely.
+  calls.length = 0
+  assert.equal(handleRemoteCloseTerminal({
+    message: { command: 'close-terminal' },
+    latestState,
+    renderedState: latestState,
+    actions,
+    closeActiveTerminal: () => { calls.push(['closeActiveTerminal']); return 'closed-subtab' },
+  }), false)
+  assert.equal(handleRemoteCloseTerminal({
+    message: { command: 'close-terminal', subjectId: 'b2', expectedKey: 'ws:files', sessionId: 's-b2' },
+    latestState,
+    renderedState: latestState,
+    actions,
+    closeActiveTerminal: () => { calls.push(['closeActiveTerminal']); return 'closed-subtab' },
+  }), false)
+  assert.equal(handleRemoteCloseTerminal({
+    message: { command: 'close-terminal', subjectId: 'b1', expectedKey: 'ws:terminal', sessionId: 's-b1' },
+    latestState,
+    renderedState,
+    actions,
+    closeActiveTerminal: () => { calls.push(['closeActiveTerminal']); return 'closed-subtab' },
   }), false)
   assert.deepEqual(calls, [])
 })

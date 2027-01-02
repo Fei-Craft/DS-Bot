@@ -1170,8 +1170,9 @@ export function WorkspaceTerminal({
 
   useEffect(() => {
     if (!closeActiveRef || !paneVisible) return undefined
-    const closeActive = () => {
+    const closeActive = (expectedSessionId) => {
       const activeSid = sessionIdRef.current
+      if (expectedSessionId !== undefined && expectedSessionId !== null && activeSid !== expectedSessionId) return 'mismatch'
       const currentTerms = termsRef.current.filter(item => !activeSid || !item.sessionId || item.sessionId === activeSid)
       if (currentTerms.length === 0) return 'empty'
       const target = currentTerms.find(item => item.id === activeIdRef.current) ?? currentTerms[0]

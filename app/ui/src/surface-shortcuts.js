@@ -12,7 +12,7 @@ function browserOwnerOf(uiSnap, rosterSnap, surfaceMode) {
   return rosterSnap?.byId?.[uiSnap.details]?.id ?? uiSnap.details
 }
 
-const MODAL_FLAGS = ['shortcuts', 'palette', 'groupSearch', 'releaseNotes', 'announcements', 'memory', 'settings', 'newChat', 'exchange', 'signIn', 'inbox']
+const MODAL_FLAGS = 'shortcuts,palette,groupSearch,releaseNotes,announcements,memory,settings,newChat,exchange,signIn,inbox'.split(',')
 
 function closeTopUiModal(uiSnap, actions) {
   if (!uiSnap || !actions) return false
@@ -20,8 +20,7 @@ function closeTopUiModal(uiSnap, actions) {
   // shortcuts > palette / groupSearch > releaseNotes > memory > settings > dialogs > inbox.
   for (const flag of MODAL_FLAGS) {
     if (!uiSnap[flag]) continue
-    const fn = `close${flag[0].toUpperCase()}${flag.slice(1)}`
-    const close = actions[fn] ?? (flag === 'newChat' || flag === 'exchange' ? actions.closeOverlay : undefined)
+    const close = actions[`close${flag[0].toUpperCase()}${flag.slice(1)}`] ?? (flag === 'newChat' || flag === 'exchange' ? actions.closeOverlay : undefined)
     close?.()
     return true
   }
@@ -56,46 +55,23 @@ export function closeActiveSurface({
   }
 
   if (uiSnap?.details) {
+    const { details, view, worker, fileTab, side, rightPanel } = uiSnap
     // The strip closes its own tab and goes back to the one used before it.
-    const wsTab = uiSnap.view === 'workspace'
-      ? (fromSideApp ? sideAppVisibleWorkspaceTab(uiSnap.rightPanel) : uiSnap.rightPanel?.tab)
-      : undefined
-    const onTerminal = uiSnap.view === 'workspace' && wsTab === 'terminal'
-    const browserOwner = uiSnap.view === 'browser' ? browserOwnerOf(uiSnap, rosterSnap, surfaceMode) : null
+    const wsTab = view === 'workspace' ? (fromSideApp ? sideAppVisibleWorkspaceTab(rightPanel) : rightPanel?.tab) : undefined
+    const onTerminal = view === 'workspace' && wsTab === 'terminal'
+    const browserOwner = view === 'browser' ? browserOwnerOf(uiSnap, rosterSnap, surfaceMode) : null
     const browserTab = browserOwner ? browserTabsSnap?.[browserOwner]?.active : null
-    const expectedKey = sideAppCloseTabKey({ view: uiSnap.view, worker: uiSnap.worker, fileTab: uiSnap.fileTab, wsTab, browserTab })
-    if (!onTerminal && (!fromSideApp || expectedKey !== null) && closeActivePanelTab?.(expectedKey ?? undefined, uiSnap.details) === true) return true
-    if (uiSnap.view === 'workspace') {
-      const tab = wsTab
-      if (tab === 'terminal') {
-        const result = closeActiveTerminal?.()
-        if (result === 'closed-subtab' || closeActivePanelTab?.('ws:terminal', uiSnap.details) === true) return true
-        actions?.closeWorkspaceTab?.('terminal')
-        return true
-      }
-      if (tab) {
-        actions?.closeWorkspaceTab?.(tab)
-        return true
-      }
-      actions?.closePanel?.()
-      return true
-    }
-    if (uiSnap.view === 'side') {
-      if (!fromSideApp && uiSnap.side) void actions?.closeSideChat?.(uiSnap.side)
+    const expectedKey = sideAppCloseTabKey({ view, worker, fileTab, wsTab, browserTab })
+    if (!onTerminal && (!fromSideApp || expectedKey !== null) && closeActivePanelTab?.(expectedKey ?? undefined, details) === true) return true
+    if (view === 'workspace') {
+      if (wsTab === 'terminal') {
+        if (closeActiveTerminal?.() !== 'closed-subtab' && closeActivePanelTab?.('ws:terminal', details) !== true) actions?.closeWorkspaceTab?.('terminal')
+      } else if (wsTab) actions?.closeWorkspaceTab?.(wsTab)
       else actions?.closePanel?.()
-      return true
-    }
-    if (uiSnap.view === 'worker') {
-      if (uiSnap.worker && typeof actions?.closeWorker === 'function') actions.closeWorker(uiSnap.details, uiSnap.worker)
-      else actions?.closePanel?.()
-      return true
-    }
-    if (uiSnap.view === 'browser') {
-      if (browserOwner && browserTab) void actions?.browserCloseTab?.(browserOwner, browserTab)
-      else actions?.closePanel?.()
-      return true
-    }
-    actions?.closePanel?.()
+    } else if (view === 'side' && !fromSideApp && side) void actions?.closeSideChat?.(side)
+    else if (view === 'worker' && worker && typeof actions?.closeWorker === 'function') actions.closeWorker(details, worker)
+    else if (view === 'browser' && browserOwner && browserTab) void actions?.browserCloseTab?.(browserOwner, browserTab)
+    else actions?.closePanel?.()
     return true
   }
 

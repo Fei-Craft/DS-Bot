@@ -720,7 +720,7 @@ test('a detached workspace close targets the Side App window visible built-in ta
   }), true)
   assert.deepEqual(closed, ['panel'])
 
-  // Detached worker tab (macOS File -> Close): consults detached PanelStrip first with `worker:<id>` so it returns to the previous tab,
+  // Detached worker tab (macOS File -> Close): consults detached PanelStrip first with `worker:<id>` and subject id so it returns to the previous tab,
   // and falls back to closeWorker only when the strip does not handle it.
   closed.length = 0
   actions.closeWorker = (id, workerId) => closed.push(['closeWorker', id, workerId])
@@ -728,9 +728,9 @@ test('a detached workspace close targets the Side App window visible built-in ta
     fromSideApp: true,
     uiSnap: { details: 'bot-1', view: 'worker', worker: 'w1' },
     actions,
-    closeActivePanelTab: key => { closed.push(['strip', key]); return true },
+    closeActivePanelTab: (key, subjectId) => { closed.push(['strip', key, subjectId]); return true },
   }), true)
-  assert.deepEqual(closed, [['strip', 'worker:w1']])
+  assert.deepEqual(closed, [['strip', 'worker:w1', 'bot-1']])
 
   closed.length = 0
   assert.equal(closeActiveSurface({
@@ -890,16 +890,16 @@ test('Side App window handles Ctrl+W/Ctrl+R on Win/Linux while respecting xterm 
   assert.equal(handleSideAppKeyDown(brR, { isMac: false, state: browserState, actions }), true)
   assert.deepEqual(calls, [['browserCommand', 'tab-1', 'reload']])
 
-  // Detached worker session: Ctrl+W closes the Worker tab (via strip callback first, else closeWorker), not the whole panel.
+  // Detached worker session: Ctrl+W closes the Worker tab (via strip callback first with key + subject, else closeWorker), not the whole panel.
   calls.length = 0
   actions.closeWorker = (id, workerId) => calls.push(['closeWorker', id, workerId])
   const workerState = { ...baseState, pane: { id: 'b1', view: 'worker', worker: 'w1' } }
   const workerStripW = makeEvent('w', 'KeyW')
   assert.equal(handleSideAppKeyDown(workerStripW, {
     isMac: false, state: workerState, actions,
-    closeActivePanelTab: key => { calls.push(['closeActivePanelTab', key]); return true },
+    closeActivePanelTab: (key, subjectId) => { calls.push(['closeActivePanelTab', key, subjectId]); return true },
   }), true)
-  assert.deepEqual(calls, [['closeActivePanelTab', 'worker:w1']])
+  assert.deepEqual(calls, [['closeActivePanelTab', 'worker:w1', 'b1']])
 
   calls.length = 0
   const workerFallbackW = makeEvent('w', 'KeyW')
@@ -928,6 +928,28 @@ test('Side App window handles Ctrl+W/Ctrl+R on Win/Linux while respecting xterm 
   }), true)
   assert.equal(sideW.defaultPrevented, true)
   assert.deepEqual(calls, [['closePanel']])
+
+  // Detached details view with a stale background fileTab: Ctrl+W closes the panel and never deletes the background file tab.
+  calls.length = 0
+  actions.closeSideAppTab = (id, key) => calls.push(['closeSideAppTab', id, key])
+  const detailsWithStaleFileTab = { ...baseState, pane: { id: 'b1', view: 'details', fileTab: 'k1' } }
+  const detailsW = makeEvent('w', 'KeyW')
+  assert.equal(handleSideAppKeyDown(detailsW, {
+    isMac: false, state: detailsWithStaleFileTab, actions,
+    closeActivePanelTab: (key, subjectId) => { calls.push(['closeActivePanelTab', key, subjectId]); return true },
+  }), true)
+  assert.equal(detailsW.defaultPrevented, true)
+  assert.deepEqual(calls, [['closePanel']])
+
+  // Detached canvas view with active fileTab: falls back to closeSideAppTab when strip does not handle it.
+  calls.length = 0
+  const canvasState = { ...baseState, pane: { id: 'b1', view: 'canvas', fileTab: 'k1' } }
+  const canvasW = makeEvent('w', 'KeyW')
+  assert.equal(handleSideAppKeyDown(canvasW, {
+    isMac: false, state: canvasState, actions,
+    closeActivePanelTab: () => false,
+  }), true)
+  assert.deepEqual(calls, [['closeSideAppTab', 'b1', 'k1']])
 
   // Empty pane falls back to closing the Side App window.
   const emptyW = makeEvent('w', 'KeyW')

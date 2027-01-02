@@ -9,7 +9,7 @@ import { ChatErrorBoundary } from './error-boundary.js'
 import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
 import { buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createRemoteBrowserShow, receivePanel, remoteActions } from './side-app-protocol.js'
-import { handleRemoteClosePanelTab, handleSideAppKeyDown, isDetachedCloseTabKey, sideAppVisibleWorkspaceTab } from './side-app-shortcuts.js'
+import { handleRemoteClosePanelTab, handleRemoteCloseTerminal, handleSideAppKeyDown, isDetachedCloseTabKey } from './side-app-shortcuts.js'
 import { useMentions, useTheme } from './window-appearance.js'
 import './app.css'
 import './composer-classic.css'
@@ -59,7 +59,7 @@ function SideApp({ state }) {
         isMac: isMacPlatform(),
         state: current.state,
         actions: current.actions,
-        closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
+        closeActiveTerminal: sessionId => closeActiveTerminalRef.current?.(sessionId),
         closeActivePanelTab: (expectedKey, subjectId) => (
           isDetachedCloseTabKey(expectedKey)
             ? closeActivePanelTabRef.current?.(expectedKey, subjectId) === true
@@ -114,12 +114,21 @@ if (bridge) {
       return
     }
     if (message?.command === 'close-terminal') {
-      const result = latest?.pane?.view === 'workspace' && sideAppVisibleWorkspaceTab(latest.panel) === 'terminal'
-        ? closeActiveTerminalRef.current?.()
-        : undefined
-      if (result !== 'closed-subtab' && closeActivePanelTabRef.current?.('ws:terminal', latest?.pane?.id) !== true) {
-        void bridge.act('closeWorkspaceTab', ['terminal']).catch(() => {})
-      }
+      const current = latestSideAppRef.current
+      const state = latest ?? current?.state
+      const actions = current?.actions ?? (state ? remoteActions(bridge, state.names ?? [], state.capabilities ?? {}, () => {}, () => {}) : null)
+      handleRemoteCloseTerminal({
+        message,
+        latestState: latest,
+        renderedState: current?.state ?? null,
+        actions,
+        closeActiveTerminal: sessionId => closeActiveTerminalRef.current?.(sessionId),
+        closeActivePanelTab: (expectedKey, subjectId) => (
+          isDetachedCloseTabKey(expectedKey)
+            ? closeActivePanelTabRef.current?.(expectedKey, subjectId) === true
+            : false
+        ),
+      })
       return
     }
     if (message?.command === 'close-panel-tab') {

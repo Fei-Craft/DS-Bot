@@ -256,7 +256,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
     const closeRemoteTerminal = () => {
       if (generation.current === null || !readyRef.current) return undefined
       const now = latest.current
-      if (now.pane?.view !== 'workspace' || sideAppVisibleWorkspaceTab(now.ui?.rightPanel) !== 'terminal') return undefined
+      if (!now.pane?.id || now.pane.view !== 'workspace' || sideAppVisibleWorkspaceTab(now.ui?.rightPanel) !== 'terminal') return undefined
       // Flush any coalesced snapshot first so the Side App window processes close-terminal
       // against the current workspace tab state instead of dropping a raced command.
       if (timer.current) {
@@ -264,7 +264,10 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
         timer.current = 0
         send()
       }
-      bridge.send({ generation: generation.current, payload: { command: 'close-terminal' } })
+      bridge.send({
+        generation: generation.current,
+        payload: { command: 'close-terminal', subjectId: now.pane.id, expectedKey: 'ws:terminal', sessionId: now.shown ?? null },
+      })
       return 'closed-subtab'
     }
     closeActiveTerminalRef.current = closeRemoteTerminal
