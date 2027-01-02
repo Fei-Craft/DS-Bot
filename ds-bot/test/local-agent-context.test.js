@@ -16,7 +16,9 @@ import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 import { ENGINES } from '../src/host/local-agents/engines.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
+import { OWN_MEMORY_SOURCE } from '../src/host/memory-copy.js'
 import { install as partsInstall } from '../src/host/parts.js'
+import { LOCAL_COMPACTION_LIMIT } from '../src/host/steward.js'
 import { runStatsOf } from '../src/client/bot-figures.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -38,7 +40,7 @@ test('Devin CLI 3000.12.43, as recorded: context, prompt usage, commands, and it
   session.acpSessionId = id
   const { queue } = drained(session)
   for (const message of messages) if (message.method !== undefined) engine.onNotice(message.method, message.params)
-  const contexts = queue.filter(event => event.type === 'context')
+  const contexts = queue.filter(event => event.type === 'context').map(({ acpModel, acpPrompt, acpBeforePrompt, ...context }) => context)
   // One per answer: the copy marked as a subagent's is not the session's.
   assert.deepEqual(contexts, [{ type: 'context', used: 14493, size: 262000 }, { type: 'context', used: 14542, size: 262000 }, { type: 'context', used: 14833, size: 262000 }])
   assert.deepEqual(queue.filter(event => event.type === 'compaction').map(event => event.status), ['started', 'completed'])
@@ -78,7 +80,7 @@ after(() => {
   for (const dir of trackedCwdDirs) rmTempDir(dir)
 })
 
-function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engines = [], windows = {}, windowSaves = [] } = {}) {
+function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engines = [], windows = {}, windowSaves = [], onCompaction, review = false } = {}) {
   const file = FIXTURE(kind === 'acp' ? 'fake-acp.mjs' : 'fake-codex.mjs')
   const ownedCwds = []
   const adapter = new LocalAgentAdapter({
@@ -101,7 +103,9 @@ function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engine
     },
     patchRecord: (sessionId, patch) => { if (records[sessionId]) Object.assign(records[sessionId], patch) },
     recordUsage: entry => usage.push(entry),
+    onCompaction,
     presetFor: () => 'workspace-write',
+    reviewFor: () => review,
     cwdFor: async () => {
       const dir = mkTrackedCwdDir('dsb-cwd-')
       ownedCwds.push(dir)
@@ -165,28 +169,599 @@ test('an ACP agent that lists no compact command condenses only on its own', asy
   assert.equal(adapter.contextOf('s1').compactions, 0)
 })
 
-test('cancelling an ACP compaction after its prompt ended still cancels the native work', async t => {
+test('silent ACP compactions clear stale memory and re-inject team instructions once', async t => {
+  const records = {}
+  const engines = []
+  const notices = []
+  const adapter = makeAdapter({ records, engines, onCompaction: (_, info) => notices.push(info.compactions) })
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'team rules'), user('m1', 'hello')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const sessionId = live.engineSession.acpSessionId
+  const usageUpdate = used => engines[0].onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 1_048_576 },
+  })
+  usageUpdate(510_000)
+  engines[0].onNotice('session/update', {
+    sessionId,
+    update: { sessionUpdate: 'config_option_update', configOptions: [{ category: 'model', currentValue: 'other' }] },
+  })
+  usageUpdate(30_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(notices, [])
+  usageUpdate(510_000)
+  for (const model of ['default', 'other']) engines[0].onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [
+      { category: 'model', currentValue: model },
+      { category: 'mode', currentValue: 'default' },
+    ] },
+  })
+  usageUpdate(30_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(notices, [])
+  const memory = { kind: OWN_MEMORY_SOURCE, text: 'old memory' }
+  const handoff = { kind: 'handoff', text: 'keep me' }
+  live.pendingContext = [memory, handoff]
+  for (const [before, after] of [[509_863, 53_457], [383_156, 20_795], [361_856, 18_698], [512_581, 58_027]]) {
+    usageUpdate(before)
+    usageUpdate(after)
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(notices, [1, 2, 3, 4])
+  assert.deepEqual(adapter.contextOf('s1'), { used: 58_027, size: 1_048_576, compactions: 4 })
+  assert.equal(records.s1.promptHash, undefined)
+  assert.deepEqual(records.s1.pendingContext, [handoff])
+  engines[0].onNotice('_cognition.ai/compaction', { sessionId, status: 'completed' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(adapter.contextOf('s1').compactions, 4)
+
+  history.push(user('m2', 'again'))
+  assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+  history.push(user('m3', 'once more'))
+  assert.doesNotMatch((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+})
+
+test('dead ACP engineSession mid-compaction clears stuck live.compacting on recovery and deduplicates trailing completed notice', async t => {
+  const records = {}
+  const engines = []
+  const notices = []
+  const adapter = makeAdapter({ records, engines, onCompaction: (_, info) => notices.push(info.compactions) })
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'team rules'), user('m1', 'hello')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const firstSession = live.engineSession
+  const firstId = firstSession.acpSessionId
+  engines[0].onNotice('_cognition.ai/compaction', { sessionId: firstId, status: 'started' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.compacting?.session, firstSession)
+
+  // Simulate process crash mid-compaction (no terminal compaction event, no user cancel).
+  firstSession.dead = true
+  history.push(user('m2', 'recover'))
+  await turn(adapter, 's1', history)
+  const secondSession = live.engineSession
+  assert.notEqual(secondSession, firstSession)
+  assert.equal(live.compacting, undefined, 'dead session compacting state cleared on recovery')
+
+  const secondId = secondSession.acpSessionId
+  const usageUpdate = used => engines[0].onNotice('session/update', {
+    sessionId: secondId, update: { sessionUpdate: 'usage_update', used, size: 1_048_576 },
+  })
+  usageUpdate(510_000)
+  usageUpdate(50_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(notices, [1], 'silent self-compaction detection remains active after recovery')
+
+  // If the session dies right before a buffered trailing completed notice is observed, do not double-count.
+  secondSession.dead = true
+  adapter.observe(live, { type: 'compaction', status: 'completed' })
+  assert.deepEqual(notices, [1], 'trailing completed notice after dead session deduplicates cleanly')
+})
+
+test('a delayed ACP completion arriving after the next reply begins deduplicates until usage grows, started fires, permission resumes, or compactionId differs', async t => {
+  const records = {}
+  const adapter = makeAdapter({ records })
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'team rules'), user('m1', 'hello')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const sessionId = live.engineSession.acpSessionId
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 1)
+
+  // Unpaired failed / missing-status compaction notices must not consume the dedupe slot.
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'failed' },
+  })
+  live.engine.onNotice('_cognition.ai/compaction', { sessionId })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 1)
+
+  // Next reply begins streaming ordinary text output without usage exceeding 30_000:
+  // a delayed session-scoped completion notice arriving AFTER text starts must still
+  // deduplicate once without double-counting or clearing promptHash.
+  const origPush = live.push
+  let deliveredAfterText = false
+  live.push = (event) => {
+    origPush(event)
+    if (!deliveredAfterText && event?.type === 'text') {
+      deliveredAfterText = true
+      live.engine.onNotice('session/update', {
+        sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
+      })
+    }
+  }
+  history.push(user('m2', 'again'))
+  assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+  live.push = origPush
+  assert.equal(deliveredAfterText, true)
+  const hashAfterPrompt2 = records.s1.promptHash
+  assert.ok(hashAfterPrompt2)
+  assert.equal(records.s1.compactions, 1)
+
+  // A subsequent completion after the single dedupe slot was consumed counts anew.
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 2)
+  assert.equal(records.s1.promptHash, undefined)
+
+  // After another silent drop, a low-usage reply alone keeps the dedupe slot, while
+  // usage growing above the post-compaction floor clears it so a completion counts anew.
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 3)
+  history.push(user('m3', 'still low usage'))
+  assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+  assert.ok(records.s1.promptHash)
+  assert.notEqual(live.pendingInferredCompaction, undefined)
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 45_000, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.pendingInferredCompaction, undefined)
+  live.engine.onNotice('_cognition.ai/compaction', { sessionId, status: 'completed' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 4)
+  assert.equal(records.s1.promptHash, undefined)
+
+  // After another inferred compaction, an explicit started+completed proves a separate compaction.
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 5)
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'started' },
+  })
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 6)
+
+  // When CLI notices carry explicit compactionId/operationId correlation, matching IDs
+  // deduplicate while differing IDs count as distinct compactions.
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 220_000, size: 262_000 },
+  })
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 30_000, size: 262_000, compactionId: 'cmp-1' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 7)
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed', compactionId: 'cmp-1' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 7)
+
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 220_000, size: 262_000 },
+  })
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 30_000, size: 262_000, operationId: 'op-a' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 8)
+  live.engine.onNotice('_cognition.ai/compaction', { sessionId, status: 'completed', operationId: 'op-b' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 9)
+
+  // Malformed native compaction notice with undefined params while opening must not throw.
+  live.engine.sessions.set('opening', { acpSessionId: undefined, push() {} })
+  assert.doesNotThrow(() => live.engine.onNotice('_cognition.ai/compaction', undefined))
+  live.engine.sessions.delete('opening')
+})
+
+test('ACP user-steer interruptAcp clears live.compacting and re-arms silent compaction detection', async t => {
+  const records = {}
+  const adapter = makeAdapter({ records })
+  t.after(() => adapter.dispose())
+  await turn(adapter, 's1', [system('sys', 'team rules'), user('m1', 'hello')])
+  const live = adapter.live.get('s1')
+  const sessionId = live.engineSession.acpSessionId
+  const beforeContext = { ...live.context }
+
+  // Simulate an active compaction while the turn is suspended and a user steer interrupts it.
+  live.state = 'suspended'
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'started' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.notEqual(live.compacting, undefined)
+  assert.equal(live.context?.stale, true)
+
+  const sendResult = await adapter.sendInput(live, [{ type: 'text', text: 'steer now' }], AbortSignal.timeout(10_000), undefined, undefined, undefined, { interruptAcp: true })
+  assert.equal(sendResult.started, true)
+  assert.equal(live.compacting, undefined, 'interruptAcp must clear live.compacting')
+  assert.deepEqual(live.context, beforeContext, 'interruptAcp restores pre-compaction context when cancelling')
+
+  // Drain the replacement turn to idle, then confirm silent detection still fires.
+  const drainedChunks = []
+  for await (const chunk of adapter.drain(live, { signal: AbortSignal.timeout(10_000) })) drainedChunks.push(chunk)
+  assert.equal(drainedChunks.at(-1)?.type, 'finish')
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 1, 'silent compaction still detects after interruptAcp cancelled compaction')
+})
+
+test('post-permission completion-only compaction on the next turn is not swallowed by a prior silent drop', async t => {
+  const records = {}
+  const adapter = makeAdapter({ records, args: ['--compact-after-permission'], review: true })
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'team rules'), user('m1', 'hello')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const sessionId = live.engineSession.acpSessionId
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 1)
+
+  // Turn 2 asks for permission, confirms wire activity, then emits a completion-only
+  // compaction after approval before any new usage_update > 30_000 arrives.
+  const askHistory = [...history, user('m2', 'ask-permission')]
+  const askChunks = []
+  for await (const chunk of adapter.stream({ provider: 'local-acp-fake', model: 'default', sessionId: 's1', messages: askHistory, tools: [], signal: AbortSignal.timeout(30_000) })) {
+    askChunks.push(chunk)
+  }
+  const permCall = askChunks.find(c => c.type === 'block-end' && c.block?.type === 'tool-call')?.block
+  assert.ok(permCall)
+  assert.ok(records.s1.promptHash)
+
+  const resumedHistory = [
+    ...askHistory,
+    { id: 'tr1', role: 'tool', content: [{ type: 'text', text: JSON.stringify({ decision: 'allow' }) }], toolCallId: permCall.id, isError: false, source: { kind: 'tool', callId: permCall.id } },
+  ]
+  await turn(adapter, 's1', resumedHistory)
+  assert.equal(records.s1.compactions, 2, 'post-permission completion-only compaction must count anew')
+  assert.equal(records.s1.promptHash, undefined, 'post-permission compaction must invalidate promptHash')
+  const next = await turn(adapter, 's1', [...resumedHistory, user('m3', 'after permission compaction')])
+  assert.match(next.text, /Updated team instructions/)
+})
+
+test('pre-confirmation ACP compaction clears promptHashBefore and flushed memory so rollbackUnread cannot resurrect them', async t => {
+  const records = {}
+  const adapter = makeAdapter({ records })
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'team rules'), user('m1', 'hello grow:210000')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const initialHash = live.promptHash
+  assert.ok(initialHash)
+
+  // Simulate Turn 2 dispatched (unconfirmed) with rollback snapshot and flushed memory + handoff context.
+  const staleMemory = { id: 'mem-1', kind: OWN_MEMORY_SOURCE, text: 'stale memory' }
+  const keepHandoff = { id: 'ho-1', kind: 'handoff', text: 'keep handoff' }
+  live.turnConfirmed = false
+  live.handedBefore = 'm1'
+  live.promptHashBefore = initialHash
+  live.handedRolledBack = false
+  live.flushedContext = [staleMemory, keepHandoff]
+  live.pendingContext = []
+
+  // Compaction completes before any confirming event arrives, then Turn 2 fails and rolls back.
+  adapter.observe(live, { type: 'compaction', status: 'completed' })
+  assert.equal(live.promptHash, undefined)
+  assert.equal(live.promptHashBefore, undefined)
+  assert.deepEqual(live.flushedContext, [keepHandoff])
+
+  adapter.rollbackUnread(live, 's1')
+  assert.equal(live.promptHash, undefined, 'rollbackUnread must not resurrect pre-compaction promptHash')
+  assert.equal(records.s1.promptHash, undefined)
+  assert.deepEqual(live.pendingContext, [keepHandoff], 'rollbackUnread must not resurrect pre-compaction memory updates')
+})
+
+test('cancelling an ACP prompt before session.promptTurn updates preserves the settled prompt usage baseline', async t => {
+  const records = {}
+  const adapter = makeAdapter({ records })
+  t.after(() => adapter.dispose())
+  const history = [user('m1', 'hello grow:210000')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const session = live.engineSession
+  const settledTurn = session.promptTurn
+  assert.equal(settledTurn.settled, true)
+  assert.equal(live.acpUsage?.acpPrompt, settledTurn)
+
+  // Block Turn 2 inside holdMode (before session.promptTurn is overwritten), then cancel it.
+  const holdStarted = Promise.withResolvers()
+  const holdRelease = Promise.withResolvers()
+  const origHoldMode = live.engine.holdMode.bind(live.engine)
+  live.engine.holdMode = async (s, signal) => {
+    holdStarted.resolve()
+    await Promise.race([
+      holdRelease.promise,
+      new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason ?? new Error('aborted')), { once: true })),
+    ])
+    return origHoldMode(s, signal)
+  }
+  const controller = new AbortController()
+  const stopped = (async () => {
+    for await (const chunk of adapter.stream({
+      provider: 'local-acp-fake', model: 'default', sessionId: 's1',
+      messages: [...history, user('m2', 'cancelled before dispatch')], tools: [], signal: controller.signal,
+    })) {
+      if (chunk.type === 'finish') return chunk.reason.kind
+    }
+  })()
+  await holdStarted.promise
+  controller.abort(new Error('stopped before promptTurn update'))
+  holdRelease.resolve()
+  assert.equal(await stopped, 'aborted')
+  live.engine.holdMode = origHoldMode
+
+  assert.equal(settledTurn.cancelled, false, 'already-settled Turn 1 promptTurn must not be marked cancelled')
+  assert.equal(live.acpUsage?.acpPrompt, settledTurn, 'Turn 1 usage baseline must survive pre-dispatch cancel of Turn 2')
+
+  // Turn 3's first low usage_update compares against Turn 1's preserved baseline and detects compaction.
+  live.engine.onNotice('session/update', {
+    sessionId: session.acpSessionId, update: { sessionUpdate: 'usage_update', used: 30_000, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 1)
+})
+
+test('a stale high-water acpBeforePrompt replay sample does not false-trigger Turn-1 silent compaction', () => {
   const adapter = makeAdapter()
+  const live = {
+    sessionId: 's1', route: 'local-acp-fake', spec: { kind: 'acp' }, model: 'default',
+    engineSession: { configOptions: [{ category: 'model', currentValue: 'default' }], modelChangeGeneration: 0 },
+    context: undefined, compactions: 0,
+  }
+  // Session load replays only a stale high-water snapshot without a trailing low snapshot.
+  adapter.observe(live, { type: 'context', used: 220_000, size: 262_000, acpBeforePrompt: true })
+  assert.equal(live.compactions, 0)
+  assert.equal(live.acpUsage?.acpBeforePrompt, true)
+  // First real Turn-1 reading at 30_000 establishes the live baseline without false inference.
+  const turn1 = { cancelled: false, settled: false }
+  adapter.observe(live, { type: 'context', used: 30_000, size: 262_000, acpPrompt: turn1, acpBeforePrompt: false })
+  assert.equal(live.compactions, 0)
+  assert.equal(live.acpUsage?.acpBeforePrompt, undefined)
+  // Subsequent real drop during live turns still detects normally.
+  adapter.observe(live, { type: 'context', used: 220_000, size: 262_000, acpPrompt: turn1, acpBeforePrompt: false })
+  adapter.observe(live, { type: 'context', used: 30_000, size: 262_000, acpPrompt: turn1, acpBeforePrompt: false })
+  assert.equal(live.compactions, 1)
+})
+
+test('replayed ACP usage on session/load updates context without counting old compactions', async t => {
+  const records = {}
+  const first = makeAdapter({ records })
+  t.after(() => first.dispose())
+  const history = [user('m1', 'hello')]
+  await turn(first, 's1', history)
+  const sessionId = records.s1.cliSessionId
+  assert.ok(sessionId)
+  await first.dispose()
+  records.s1.compactions = 1
+
+  const notices = []
+  const resumed = makeAdapter({ records, args: ['--load-usage-replay'], onCompaction: (_, info) => notices.push(info) })
+  t.after(() => resumed.dispose())
+  const occupancy = []
+  const observe = resumed.observe.bind(resumed)
+  resumed.observe = (live, event) => {
+    observe(live, event)
+    if (event.type === 'context') occupancy.push(live.context.used)
+  }
+  await turn(resumed, 's1', [...history, user('m2', 'next')])
+  assert.equal(records.s1.cliSessionId, sessionId)
+  assert.deepEqual(occupancy, [220_000, 220_000, 30_000, 30_050])
+  assert.deepEqual(resumed.contextOf('s1'), { used: 30_050, size: 262_000, compactions: 1 })
+  assert.deepEqual(notices, [])
+
+  const live = resumed.live.get('s1')
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 2)
+  assert.equal(notices.length, 1)
+})
+
+test('ACP usage skips cold samples, small drops and model or window changes, and honors explicit compaction', () => {
+  const adapter = makeAdapter()
+  const live = {
+    sessionId: 's1', route: 'local-acp-fake', spec: { kind: 'acp' }, model: 'default',
+    context: { used: 510_000, size: 1_048_576 }, compactions: 0,
+  }
+  const usage = (used, size) => adapter.observe(live, { type: 'context', used, size })
+  usage(510_000, 1_048_576)
+  live.engineSession = { configOptions: [{ category: 'model', currentValue: 'default' }] }
+  usage(30_000)
+  usage(510_000)
+  usage(0)
+  usage(500_000)
+  live.engineSession.configOptions[0].currentValue = 'other'
+  usage(30_000)
+  usage(510_000)
+  usage(30_000, 1_000_000)
+  assert.equal(live.compactions, 0)
+
+  usage(510_000)
+  adapter.observe(live, { type: 'compaction', status: 'started' })
+  usage(30_000)
+  adapter.observe(live, { type: 'compaction', status: 'completed' })
+  assert.equal(live.compactions, 1)
+  assert.deepEqual(live.context, { used: 30_000, size: 1_000_000 })
+
+  usage(510_000)
+  adapter.observe(live, { type: 'compaction', status: 'completed' })
+  usage(30_000)
+  assert.equal(live.compactions, 2)
+
+  usage(510_000)
+  usage(30_000)
+  usage(40_000)
+  adapter.observe(live, { type: 'compaction', status: 'completed' })
+  assert.equal(live.compactions, 4)
+})
+
+test('cancelling an ACP compaction after its prompt ended still cancels native work and re-arms detection', async t => {
+  const adapter = makeAdapter({ args: ['--fail-compact'] })
   t.after(() => adapter.dispose())
   await turn(adapter, 's1', [user('m1', 'hello')])
   const live = adapter.live.get('s1')
   const controller = new AbortController()
-  const completed = Promise.withResolvers()
+  const failed = Promise.withResolvers()
   const notice = live.engine.onNotice.bind(live.engine)
   const cancel = live.engine.cancel.bind(live.engine)
+  const session = live.engineSession
+  const before = adapter.contextOf('s1')
   let cancellations = 0
+  let started
   live.engine.onNotice = (method, params) => {
     notice(method, params)
     if (method !== '_cognition.ai/compaction') return
-    if (params.status === 'started') controller.abort(new Error('stopped during compaction'))
-    if (params.status === 'completed') completed.resolve()
+    if (params.status === 'started') setImmediate(() => {
+      started = live.compacting !== undefined
+      controller.abort(new Error('stopped during compaction'))
+    })
+    if (params.status === 'failed') failed.resolve()
   }
   live.engine.cancel = session => { cancellations += 1; return cancel(session) }
   await assert.rejects(adapter.compact('s1', controller.signal), /stopped during compaction/)
   assert.equal(cancellations, 1)
   assert.equal(live.state, 'idle')
   assert.equal(live.waiters.length, 0)
-  await completed.promise
+  await failed.promise
+  assert.equal(started, true)
+  assert.deepEqual(adapter.contextOf('s1'), before)
+  await turn(adapter, 's1', [user('m1', 'hello'), user('m2', 'next')])
+  assert.equal(live.engineSession, session)
+  for (const used of [220_000, 30_000]) notice('session/update', {
+    sessionId: session.acpSessionId, update: { sessionUpdate: 'usage_update', used, size: before.size },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(adapter.contextOf('s1').compactions, 1)
+})
+
+for (const method of ['_cognition.ai/compaction', 'session/update']) {
+  test(`a completed ACP compaction still refreshes context after cancellation (${method})`, async t => {
+    const records = {}
+    const adapter = makeAdapter({ records })
+    t.after(() => adapter.dispose())
+    const history = [system('sys', 'team rules'), user('m1', 'hello grow:210000')]
+    await turn(adapter, 's1', history)
+    const live = adapter.live.get('s1')
+    const session = live.engineSession
+    const controller = new AbortController()
+    const completed = Promise.withResolvers()
+    const notice = live.engine.onNotice.bind(live.engine)
+    let cancelledAtCompletion
+    live.engine.onNotice = (incoming, params) => {
+      if (incoming !== '_cognition.ai/compaction') return notice(incoming, params)
+      notice(method, method === incoming ? params : {
+        sessionId: params.sessionId, update: { sessionUpdate: 'compaction_update', status: params.status },
+      })
+      if (params.status === 'started') setImmediate(() => controller.abort(new Error('stopped during compaction')))
+      if (params.status === 'completed') {
+        cancelledAtCompletion = session.promptTurn.cancelled
+        completed.resolve()
+      }
+    }
+    await assert.rejects(adapter.compact('s1', controller.signal), /stopped during compaction/)
+    await completed.promise
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(cancelledAtCompletion, true)
+    assert.equal(records.s1.compactions, 1)
+    assert.equal(records.s1.promptHash, undefined)
+    assert.deepEqual(live.events, [])
+    history.push(user('m2', 'and now'))
+    assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+    assert.equal(live.engineSession, session)
+    assert.equal(records.s1.compactions, 1)
+  })
+}
+
+test('an explicit completion after cancellation does not double-count a previously inferred compaction', async t => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  await turn(adapter, 's1', [user('m1', 'hello grow:210000')])
+  const live = adapter.live.get('s1')
+  const sessionId = live.engineSession.acpSessionId
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 30_000, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.compactions, 1)
+  adapter.stopTurn(live, 'stopped')
+  live.engine.onNotice('_cognition.ai/compaction', { sessionId, status: 'completed' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.compactions, 1)
+})
+
+test('stopping an ACP reply before it reports usage preserves the previous prompt baseline', async t => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const history = [user('m1', 'hello grow:220000')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const session = live.engineSession
+  const dispatched = Promise.withResolvers()
+  const prompt = live.engine.prompt.bind(live.engine)
+  live.engine.prompt = (target, blocks, options) => prompt(target, blocks, {
+    ...options,
+    onDispatch: () => { options.onDispatch(); dispatched.resolve() },
+  })
+  const controller = new AbortController()
+  const stopped = (async () => {
+    for await (const chunk of adapter.stream({
+      provider: 'local-acp-fake', model: 'default', sessionId: 's1',
+      messages: [...history, user('m2', 'hang')], tools: [], signal: controller.signal,
+    })) {
+      if (chunk.type === 'finish') return chunk.reason.kind
+    }
+  })()
+  await dispatched.promise
+  controller.abort()
+  assert.equal(await stopped, 'aborted')
+  await session.pendingPrompt
+  assert.equal(adapter.live.get('s1').engineSession, session)
+  live.engine.prompt = (target, blocks, options) => prompt(target, blocks, {
+    ...options,
+    onDispatch: () => {
+      options.onDispatch()
+      live.engine.onNotice('session/update', {
+        sessionId: session.acpSessionId, update: { sessionUpdate: 'usage_update', used: 30_000, size: 262_000 },
+      })
+    },
+  })
+  await turn(adapter, 's1', [...history, user('m3', 'next')])
+  assert.equal(adapter.live.get('s1').engineSession, session)
+  assert.equal(adapter.contextOf('s1').compactions, 1)
 })
 
 test('Codex compaction cancellation uses the compaction item turn, including cancellation before it starts', async () => {
@@ -596,6 +1171,31 @@ test('below the check line, a compaction the CLI ran on its own still gets the s
   assert.equal(run.bot.sessionId, 's2')
 })
 
+test('the local compaction limit rolls over below the check line once live work is idle', async () => {
+  const run = localPart({
+    context: { used: 45_000, size: 262_000, compactions: LOCAL_COMPACTION_LIMIT - 1 },
+    decision: 'compact',
+  })
+  run.idle()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(run.calls.asks.length, 1)
+  assert.equal(run.bot.sessionId, 's1')
+
+  run.rt.runningJobs = () => ['live-job']
+  run.setContext({ used: undefined, compactions: LOCAL_COMPACTION_LIMIT })
+  run.idle()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(run.bot.sessionId, 's1')
+  assert.equal(run.calls.notes.length, 0)
+
+  run.rt.runningJobs = () => []
+  run.idle()
+  await run.settle()
+  assert.equal(run.bot.sessionId, 's2')
+  assert.equal(run.calls.asks.length, 1)
+  assert.equal(run.calls.compacts.length, 0)
+})
+
 test('a CLI that reports nothing about its context is not checked', async () => {
   const run = localPart({ context: {}, team: 'deepseek/v4' })
   run.idle()
@@ -678,7 +1278,7 @@ test('Antigravity 1.5.9, as recorded: models with per-model thinking levels, con
 
   for (const message of fixture.messages) engine.onNotice(message.method, message.params)
   assert.ok(engine.commands.get(id).includes('compact'))
-  assert.deepEqual(queue.filter(event => event.type === 'context'), [
+  assert.deepEqual(queue.filter(event => event.type === 'context').map(({ acpModel, acpPrompt, acpBeforePrompt, ...context }) => context), [
     { type: 'context', used: 0, size: 1048576 },
     { type: 'context', used: 12701, size: 1048576 },
     { type: 'context', used: 12984, size: 1048576 },
@@ -1532,4 +2132,98 @@ test('CLI profile config update and removal drop persisted and in-memory windows
   await rt.localAgentsEndpoint('local-agent-profile-remove', { baseRoute: 'local-codex-cli', id: 'work' })
   assert.equal(rt.state.localAgents.windows[route], undefined)
   assert.equal(adapter.windows.size, 0)
+})
+
+test('recordCompletedCompaction scrubs pre-compaction memory and promptHash from queued prompts and pending attempts, and deduplicates same-compactionId started+completed', async () => {
+  const saved = []
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    record: () => ({}),
+    saveRecord: (id, rec) => saved.push([id, rec]),
+  })
+  const live = {
+    sessionId: 's-queue',
+    route: 'local-acp-test',
+    spec: { kind: 'acp' },
+    engineSession: { id: 'es-1' },
+    model: 'm1',
+    compactions: 0,
+    promptHash: 'old-hash',
+    promptHashBefore: 'older-hash',
+    pendingContext: [{ kind: 'ds-bot-own-memory', text: 'stale-mem' }, { kind: 'other', text: 'keep-other' }],
+    flushedContext: [{ kind: 'ds-bot-group-memory', text: 'stale-own' }, { kind: 'other', text: 'keep-flushed' }],
+    queue: [
+      {
+        blocks: [{ type: 'text', text: 'queued prompt' }],
+        flushedContext: [{ kind: 'ds-bot-memory-update', text: 'queued-stale-mem' }, { kind: 'other', text: 'keep-queued' }],
+        promptHash: 'old-hash',
+        delivery: { id: 'd1', promptHash: 'old-hash' },
+      },
+    ],
+    pendingAttempt: {
+      flushedContext: [{ kind: 'ds-bot-group-memory', text: 'attempt-stale-mem' }, { kind: 'other', text: 'keep-attempt' }],
+      promptHash: 'old-hash',
+      delivery: { id: 'd2', promptHash: 'old-hash' },
+    },
+    pendingInferredCompaction: { compactionId: 'cmp-42', session: null, model: 'm1', size: 262_000, used: 30_000 },
+  }
+  adapter.recordCompletedCompaction(live)
+  assert.equal(live.compactions, 1)
+  assert.equal(live.promptHash, undefined)
+  assert.equal(live.promptHashBefore, undefined)
+  assert.deepEqual(live.pendingContext.map(e => e.kind), ['other'])
+  assert.deepEqual(live.flushedContext.map(e => e.kind), ['other'])
+  assert.deepEqual(live.queue[0].flushedContext.map(e => e.kind), ['other'])
+  assert.equal(live.queue[0].promptHash, undefined)
+  assert.equal(live.queue[0].delivery.promptHash, undefined)
+  assert.deepEqual(live.pendingAttempt.flushedContext.map(e => e.kind), ['other'])
+  assert.equal(live.pendingAttempt.promptHash, undefined)
+  assert.equal(live.pendingAttempt.delivery.promptHash, undefined)
+
+  // Delayed explicit started+completed carrying the same compactionId as an already-inferred drop must not double count.
+  adapter.observe(live, { type: 'compaction', status: 'started', compactionId: 'cmp-42' })
+  adapter.observe(live, { type: 'compaction', status: 'completed', compactionId: 'cmp-42' })
+  assert.equal(live.compactions, 1, 'same-compactionId delayed started+completed must not double count')
+})
+
+test('delayed started for inferred op-a does not swallow distinct op-b completed and still deduplicates op-a completed', async () => {
+  const events = []
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    record: () => ({}),
+    saveRecord: () => {},
+    onCompaction: (id, info) => events.push([id, info]),
+  })
+  const engineSession = { id: 'es-2' }
+  const live = {
+    sessionId: 's-interleaved',
+    route: 'local-acp-test',
+    spec: { kind: 'acp' },
+    engineSession,
+    model: 'm1',
+    context: { used: 30_000, size: 262_000 },
+    compactions: 1,
+    promptHash: 'after-op-a-hash',
+    pendingInferredCompaction: { compactionId: 'op-a', session: engineSession, model: 'm1', size: 262_000, used: 30_000 },
+  }
+
+  // Delayed start arrives for already-inferred op-a.
+  adapter.observe(live, { type: 'compaction', status: 'started', compactionId: 'op-a' })
+  assert.equal(live.compacting?.alreadyCounted, true)
+  assert.equal(live.compacting?.compactionId, 'op-a')
+
+  // Distinct completion-only notice for op-b arrives before op-a finishes -> must be counted and refresh prompt/memory.
+  adapter.observe(live, { type: 'compaction', status: 'completed', compactionId: 'op-b' })
+  assert.equal(live.compactions, 2, 'distinct op-b completion must be counted')
+  assert.equal(live.promptHash, undefined, 'distinct op-b completion must invalidate promptHash')
+  assert.equal(events.length, 1)
+  assert.equal(live.compacting?.compactionId, 'op-a', 'op-a correlation must remain intact for its matching completion')
+  assert.equal(live.pendingInferredCompaction?.compactionId, 'op-a')
+
+  // Matching delayed completion for op-a arrives -> still deduplicated and clears state cleanly.
+  adapter.observe(live, { type: 'compaction', status: 'completed', compactionId: 'op-a' })
+  assert.equal(live.compactions, 2, 'delayed op-a completion must still be deduplicated')
+  assert.equal(events.length, 1)
+  assert.equal(live.compacting, undefined)
+  assert.equal(live.pendingInferredCompaction, undefined)
 })

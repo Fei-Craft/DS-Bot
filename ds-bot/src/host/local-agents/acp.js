@@ -907,15 +907,28 @@ export class AcpEngine {
     const session = [...this.sessions.values()].find(entry => entry.acpSessionId === params?.sessionId && (peer === undefined || entry._peer === undefined || entry._peer === peer))
     if (session === undefined) return
     this.noteMode(session, method, params?.update)
-    if (session.promptTurn?.cancelled) return
-    // Devin CLI 3000.12 reports its compaction this way, not as compaction_update.
-    if (method === '_cognition.ai/compaction') {
-      if (session.running) session.promptTurn?.onProgress?.()
-      session.push({ type: 'compaction', status: compactionStatus(params?.status) })
+    const update = params?.update ?? {}
+    const nativeCompaction = method === '_cognition.ai/compaction'
+    if (nativeCompaction || (method === 'session/update' && update.sessionUpdate === 'compaction_update')) {
+      const payload = nativeCompaction ? params : update
+      const status = compactionStatus(payload?.status)
+      const rawCompactionId = payload?.compactionId ?? payload?.operationId ?? payload?.id
+      const compactionId = typeof rawCompactionId === 'string' && rawCompactionId !== '' ? rawCompactionId : undefined
+      if (session.promptTurn?.cancelled) {
+        if (status !== 'completed') return
+      } else if (session.running) {
+        session.promptTurn?.onProgress?.()
+      }
+      session.push({
+        type: 'compaction',
+        status,
+        ...(compactionId === undefined ? {} : { compactionId }),
+        ...contextEventScope(session),
+      })
       return
     }
+    if (session.promptTurn?.cancelled) return
     if (method !== 'session/update') return
-    const update = params?.update ?? {}
     if (session.running && typeof update.sessionUpdate === 'string') session.promptTurn?.onProgress?.()
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
@@ -1031,7 +1044,16 @@ export class AcpEngine {
         // subagent's context is not the session's.
         if (update._meta?.['cognition.ai/subagent_context'] !== undefined) break
         if (typeof update.used === 'number') {
-          session.push({ type: 'context', used: update.used, ...(typeof update.size === 'number' ? { size: update.size } : {}) })
+          const rawCompactionId = update.compactionId ?? update.operationId
+          const compactionId = typeof rawCompactionId === 'string' && rawCompactionId !== '' ? rawCompactionId : undefined
+          session.push({
+            type: 'context',
+            used: update.used,
+            ...(typeof update.size === 'number' ? { size: update.size } : {}),
+            ...(compactionId === undefined ? {} : { compactionId }),
+            ...contextEventScope(session),
+            acpBeforePrompt: session.promptTurn === undefined,
+          })
           // Count internal LLM steps during an active prompt turn (ignoring session/load
           // replays, zero-token placeholders, and back-to-back duplicate snapshots).
           const turn = session.promptTurn
@@ -1055,6 +1077,9 @@ export class AcpEngine {
             const merged = mergeConfigOptions(prevConfig, update.configOptions, { complete })
             session.configOptions = merged
             session.modes = update.modes?.availableModes ?? configOptionsOf(update.configOptions, 'mode')?.options ?? session.modes
+            if (modelChanged) {
+              session.modelChangeGeneration = (session.modelChangeGeneration ?? 0) + 1
+            }
             // A complete notification carries the CLI's full state as of now
             // and supersedes every in-flight config request on this session; a
             // partial notification (such as a mode-only update) advances only
@@ -1076,9 +1101,6 @@ export class AcpEngine {
                   bumped.add(key)
                   session.configGenerations.set(key, (session.configGenerations.get(key) ?? 0) + 1)
                 }
-              }
-              if (modelChanged) {
-                session.modelChangeGeneration = (session.modelChangeGeneration ?? 0) + 1
               }
               if (bumped.has('thought_level')) {
                 session.thoughtGenerationsByModel ??= new Map()
@@ -1109,7 +1131,6 @@ export class AcpEngine {
         }
         break
       }
-      case 'compaction_update': session.push({ type: 'compaction', status: compactionStatus(update.status) }); break
       default: break
     }
   }
@@ -1791,9 +1812,9 @@ export class AcpEngine {
     signal?.throwIfAborted()
   }
 
-  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch, compact = false } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch })
+    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch, compact })
     const checkSessionActive = (expectedPeer) => {
       signal?.throwIfAborted()
       beforeDispatch?.()
@@ -1841,6 +1862,8 @@ export class AcpEngine {
     beforeDispatch?.(true)
     const turn = session.promptTurn = {
       cancelled: false,
+      settled: false,
+      compact: compact === true,
       controller: new AbortController(),
       onProgress,
       steps: 0,
@@ -1895,6 +1918,7 @@ export class AcpEngine {
         }
       },
     ).finally(() => {
+      turn.settled = true
       if (session.pendingPrompt === reply) session.pendingPrompt = undefined
       if (session.promptTurn === turn) session.running = false
       signal?.removeEventListener('abort', onAbort)
@@ -1928,7 +1952,7 @@ export class AcpEngine {
     // A loaded session may list nothing again: what this CLI listed last stands in.
     const listed = this.commands.get(session.acpSessionId) ?? [...this.commands.values()].at(-1) ?? this.catalog.commands ?? []
     if (!listed.includes('compact')) return false
-    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, beforeDispatch, onDispatch }).catch((error) => {
+    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, beforeDispatch, onDispatch, compact: true }).catch((error) => {
       session.push({ type: 'error', error })
     })
     return true
@@ -1998,13 +2022,24 @@ export class AcpEngine {
     }
   }
 
-  cancel(session) {
+  cancel(session, { compacting = false } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) { worker.cancel(session); return }
-    if (session?.promptTurn !== undefined) session.promptTurn.cancelled = true
+    if (worker !== undefined && worker !== this) { worker.cancel(session, { compacting }); return }
+    // Do not taint an already-settled regular promptTurn when a new prompt is
+    // cancelled before reaching session/prompt dispatch; still mark cancelled
+    // for active prompts, /compact turns, and active compaction windows.
+    if (session?.promptTurn !== undefined
+      && (session.promptTurn.settled !== true || session.promptTurn.compact === true || compacting === true)) {
+      session.promptTurn.cancelled = true
+    }
+    const completedCompaction = []
     for (const event of session?.drainQueue?.() ?? []) {
       if (event?.type === 'permission') event.reply?.(null)
+      else if (event?.type === 'compaction' && event.status === 'completed') completedCompaction.push(event)
     }
+    // onNotice lets a completed compaction reach live.push after cancel; one already
+    // buffered in this queue must not be dropped by cancel's queue drain either.
+    for (const event of completedCompaction) session?.push?.(event)
     if (session?.acpSessionId !== undefined && this.isSessionPeerCurrent(session)) {
       this.peer.notify('session/cancel', { sessionId: session.acpSessionId })
     }
@@ -3663,6 +3698,10 @@ const currentModelOf = (options) => {
   const id = scalarValueOf(value).trim()
   return id === '' ? undefined : id
 }
+const contextEventScope = session => ({
+  acpModel: { selected: currentModelOf(session.configOptions), generation: session.modelChangeGeneration },
+  acpPrompt: session.promptTurn,
+})
 const isCompleteConfigSnapshot = options => Array.isArray(options)
   && configOptionsOf(options, 'model') !== undefined
   && configOptionsOf(options, 'mode') !== undefined
