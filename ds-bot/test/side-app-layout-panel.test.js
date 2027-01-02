@@ -296,7 +296,7 @@ test('Add to chat at a window too narrow for both closes the panel instead of co
   assert.deepEqual(calls.at(-1), ['session-1', 'add this'], 'the draft arrives whole and in order')
   assertRevealed(rule().get('margin-right'))
   // The panel leaving must not touch what the user chose: reopening keeps the workbench.
-  assert.deepEqual(written, [], 'no layout or geometry is written by a reveal')
+  assert.deepEqual(written.filter(([k]) => k !== 'ds-bot:panel-tabs'), [], 'no layout or geometry is written by a reveal')
   harness.unmount()
   tree = render('probe400', 390, 390)
   assert.equal(panelOf(tree).props['data-mode'], 'workbench', 'reopening uses the saved layout')
@@ -313,5 +313,5 @@ test('Add to chat at a window too narrow for both closes the panel instead of co
   assert.equal(calls.length, 1)
   assert.deepEqual(calls.at(-1), ['session-2', 'and this'])
   assertRevealed(rule().get('margin-right'))
-  assert.deepEqual(written, [], 'the 768 px reveal writes nothing either')
+  assert.deepEqual(written.filter(([k]) => k !== 'ds-bot:panel-tabs'), [], 'the 768 px reveal writes nothing either')
 })

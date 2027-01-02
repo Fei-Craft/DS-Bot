@@ -13,6 +13,7 @@ export const STORAGE = Object.freeze({
   drawerWidth: 'ds-bot:drawer-width',
   workbenchChat: 'ds-bot:workbench-chat',
   sideApps: 'ds-bot:side-apps',
+  panelTabs: 'ds-bot:panel-tabs',
   browserImportSource: 'ds-bot:browser-import-source',
   sidebar: 'ds-bot:sidebar',
   browsers: 'ds-bot.browser.v2',

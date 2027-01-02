@@ -182,7 +182,7 @@ test('a panel that covers the conversation makes it inert, and Add to chat hands
   assert.equal(center.inert, false, 'the conversation is reachable again')
   assert.equal(panelOf(tree).props['data-overlay'], undefined, 'the panel no longer covers the conversation')
   assert.equal(panelOf(tree).props['data-mode'], 'sidebar')
-  assert.deepEqual(written, [], 'the saved layout is untouched')
+  assert.deepEqual(written.filter(([k]) => k !== 'ds-bot:panel-tabs'), [], 'the saved layout is untouched')
 })
 
 test('a full screen covers the conversation and hands it back the same way', async (t) => {
@@ -213,7 +213,7 @@ test('Add to chat in a window too narrow for the panel puts the panel away', asy
   assert.equal(left.inert, false, 'the column is reachable while the panel leaves')
   assert.equal(center.inert, false, 'the conversation is reachable while the panel leaves')
   assert.equal(panelOf(tree).props['data-overlay'], true, 'it never stands in as a sidebar that cannot fit')
-  assert.deepEqual(written, [], 'the saved layout is untouched')
+  assert.deepEqual(written.filter(([k]) => k !== 'ds-bot:panel-tabs'), [], 'the saved layout is untouched')
 })
 
 test('Add to chat stands the panel in the sidebar once the room holds both', async (t) => {
@@ -320,8 +320,36 @@ test('a panel in separate window mode omits the resize grip and never writes mai
   const windowTree = draw('window', false, undefined, { room: 720 })
   assert.equal(panelOf(windowTree).props['data-mode'], 'window')
   assert.equal(gripOf(windowTree), undefined, 'separate window relies on OS window resize, not an inner docked grip')
-  assert.deepEqual(written, [], 'window mode never touches ds-bot:browser-width')
+  assert.deepEqual(written.filter(([k]) => k !== 'ds-bot:panel-tabs'), [], 'window mode never touches ds-bot:browser-width')
 
   const sidebarTree = draw('sidebar', false, undefined, { room: 1200 })
   assert.ok(gripOf(sidebarTree), 'docked sidebar mode keeps its resize grip')
+})
+
+test('reopening a covering panel during its linger exit resets revealed and dismissed state', async (t) => {
+  const { draw, left, center, handed } = await withPanel(t)
+  // Narrow fullscreen: Add to chat sets dismissed=true and begins leaving.
+  let tree = draw('fullscreen', false, undefined, { room: 480, view: 'wide' })
+  assert.equal(center.inert, true)
+  handed().draftInsert('session-1', 'narrow text')
+  tree = draw('fullscreen', false, undefined, { room: 480, view: 'wide', leaving: true })
+  assert.equal(center.inert, false)
+  // Reopen the same subject within 300ms (leaving: true -> false) without unmounting.
+  tree = draw('fullscreen', false, undefined, { room: 480, view: 'wide', leaving: false })
+  assert.equal(panelOf(tree).props['data-mode'], 'fullscreen')
+  assert.equal(panelOf(tree).props['data-overlay'], true)
+  assert.equal(center.inert, true, 'dismissed resets on reopen so covering panel re-locks the chat')
+  assert.equal(left.inert, true)
+
+  // Wide fullscreen: Add to chat sets revealed=true (docks as sidebar), then closes and reopens within 300ms.
+  tree = draw('fullscreen', false, undefined, { room: 1200, view: 'wide' })
+  handed().draftInsert('session-1', 'wide text')
+  tree = draw('fullscreen', false, undefined, { room: 1200, view: 'wide' })
+  assert.equal(panelOf(tree).props['data-mode'], 'sidebar')
+  tree = draw('fullscreen', false, undefined, { room: 1200, view: 'wide', leaving: true })
+  assert.equal(panelOf(tree).props['data-mode'], 'sidebar', 'linger exit keeps docked placement while leaving')
+  tree = draw('fullscreen', false, undefined, { room: 1200, view: 'wide', leaving: false })
+  assert.equal(panelOf(tree).props['data-mode'], 'fullscreen', 'reopening resets revealed back to fullscreen')
+  assert.equal(panelOf(tree).props['data-overlay'], true)
+  assert.equal(center.inert, true)
 })

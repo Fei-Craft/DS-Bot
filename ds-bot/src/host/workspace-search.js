@@ -107,14 +107,30 @@ function compileGlobNfa(glob) {
       continue
     }
     if (ch === '*') {
+      const starStart = i
       let stars = 1
       while (i + stars < glob.length && glob[i + stars] === '*') stars += 1
       i += stars
-      if (stars >= 2) {
+      // Per gitignore(5) / git wildmatch.c, consecutive `*` (2+) only have cross-directory
+      // globstar semantics when bounded on both sides by pattern start/end or `/`.
+      // Non-bounded runs (e.g. `src/**.ts`, `a**b`, `a/**b`, `a**/b`) act as regular `*`.
+      const isGlobstar = stars >= 2
+        && (starStart === 0 || glob[starStart - 1] === '/')
+        && (i === glob.length || glob[i] === '/')
+      if (isGlobstar) {
         if (glob[i] === '/') {
           i += 1
-          // Collapse redundant consecutive `**/` or `**/**/` segments.
-          while (glob.startsWith('**/', i)) i += 3
+          // Collapse redundant consecutive `**/` (or `***/`) globstar segments without
+          // consuming non-bounded patterns such as `**b` or `**.ts`.
+          while (glob[i] === '*') {
+            let run = 1
+            while (i + run < glob.length && glob[i + run] === '*') run += 1
+            if (run >= 2 && glob[i + run] === '/') {
+              i += run + 1
+            } else {
+              break
+            }
+          }
           if (ops.at(-1) !== OP_GLOBSTAR && ops.at(-1) !== OP_ANY_DIRS_LOOP) {
             pushState(OP_ANY_DIRS_ENTER)
             pushState(OP_ANY_DIRS_LOOP)

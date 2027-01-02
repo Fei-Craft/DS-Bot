@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { serviceOf } from './services.js'
+import { recoverZeroContextPressure } from './run-stats.js'
 import { splitRef } from './text.js'
 import { windowError } from './session-follow.js'
 
@@ -745,7 +746,12 @@ export function install(rt) {
     return list
   }
 
-  const queueView = (id, nextTurn) => serializeQueueRows(nextTurn, message => rt.projectPendingMessage(id, message))
+  // While its chat moves to a new part, queued input only waits to be handed over; clients
+  // keep a sent message in the conversation instead of showing it as queued again.
+  const queueView = (id, nextTurn) => {
+    const rows = serializeQueueRows(nextTurn, message => rt.projectPendingMessage(id, message))
+    return rt.isSwitchingPart?.(id) === true ? rows.map(row => ({ ...row, moving: true })) : rows
+  }
 
   function sessionQueuesView() {
     const queues = {}
@@ -929,6 +935,8 @@ export function install(rt) {
           ?? contextPressure?.contextWindow
         contextPressure = size !== undefined ? { pressureTokens: used, projectedTokens: used, contextWindow: size } : null
       }
+    } else if (contextPressure !== null) {
+      contextPressure = recoverZeroContextPressure(contextPressure, measured?.workingTokens)
     }
     const contextBreakdown = normalizeContextBreakdown(projValues?.contextBreakdown)
 
@@ -1128,7 +1136,16 @@ export function install(rt) {
     if (typeof catalog?.list !== 'function') return { skills: [] }
     try {
       const value = await catalog.list({ sessionId }, signal ?? AbortSignal.timeout(15_000))
-      return { skills: Array.isArray(value?.skills) ? value.skills : [] }
+      const raw = Array.isArray(value?.skills) ? value.skills : []
+      const seen = new Set()
+      const skills = []
+      for (const skill of raw) {
+        const norm = typeof skill?.name === 'string' ? skill.name.trim().replace(/^\/+/, '').toLowerCase() : ''
+        if (norm === '' || seen.has(norm)) continue
+        seen.add(norm)
+        skills.push(skill)
+      }
+      return { skills }
     } catch {
       return { skills: [] }
     }

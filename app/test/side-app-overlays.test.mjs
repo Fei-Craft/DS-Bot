@@ -18,7 +18,7 @@ const appDir = fileURLToPath(new URL('..', import.meta.url))
 const STUBS = {
   'frame-layout.js': 'export const FALLBACK_SIDEBAR_WIDTH = 280; export const sideAppFrame = ({ panel }) => ({ left: "open", panel: panel ? "shown" : "none", column: 280, room: 1160 })',
   'side-app-mode.js': 'export const PHONE_WIDTH = 768; export const WORKBENCH_CHAT = { min: 420, initial: 440, max: 640 }; export const WORKBENCH_CHAT_KEY = "ds-bot:workbench-chat"; export const drawnMode = mode => mode; export const readGeometry = (_key, fallback) => fallback; export const sideAppModeOf = prefs => prefs?.sideAppLayout ?? "sidebar"',
-  'motion.js': 'export const reducedMotion = () => true; export const useLinger = value => [value, false]',
+  'motion.js': 'export const SPRING_SLIDE = { duration: 300 }; export const reducedMotion = () => true; export const useLinger = value => [value, false]',
   'opening-model.js': 'export const openingModel = () => null',
   'overlay-boundary.js': 'export const OverlayBoundary = ({ children }) => children',
   'overlay-hooks.js': 'export const settingsOwnsKeyboard = () => true',

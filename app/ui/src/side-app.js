@@ -37,7 +37,7 @@ const select = value => selector => selector(value)
 const EMPTY_TABS = []
 
 function SideApp({ state }) {
-  const { pane, roster, sources, panel, fileTabs } = state
+  const { pane, roster, sources, panel, fileTabs, workerTabs = EMPTY_TABS } = state
   const [toast, setToast] = useState(null)
   const [localRefreshNonce, setLocalRefreshNonce] = useState(0)
   const notify = (text, tone) => setToast({ text, tone, token: Date.now() })
@@ -74,14 +74,13 @@ function SideApp({ state }) {
   const team = { actions, chat: feed, useRoster: select(roster) }
   return h('div', { className: 'dsb-side-window' },
     h(Suspense, { fallback: null }, h(BotPanel, {
-      pane, actions, roster, fileTabs, mode: 'window', room: window.innerWidth,
+      pane, actions, roster, fileTabs, workerTabs, mode: 'window', room: window.innerWidth,
       useSessions: select(sources.sessions), useSessionStatus: select(new Map(sources.status)),
       useActivity: select(sources.activity), useWork: select(sources.work), useComputer: select(sources.computer),
       useBrowserTabs: select(sources.tabs ?? EMPTY_TABS), useBrowserPages: select(sources.pages), useBrowserHolds: select(sources.holds),
       workspace: {
         tabs, active, menuItems: [], browserId: state.browserId,
         onSelect: actions.setRightPanelTab, onCloseTab: actions.closeWorkspaceTab,
-        onCloseOtherTabs: actions.closeOtherWorkspaceTabs, onCloseTabsToRight: actions.closeWorkspaceTabsToRight,
         render: (_, visible) => h(Suspense, { fallback: null }, h(Workspace, {
           sessionId: state.sessionId, panel, team, visible, readOnly: Boolean(roster.readOnly),
           hasSubjectDetails: Boolean(subject), refreshNonce: (state.refreshNonce ?? 0) + localRefreshNonce,

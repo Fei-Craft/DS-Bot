@@ -9,9 +9,9 @@ const forwarded = new Set(`
   activateSideApp addBackground agentModels answerApproval approveCapability askSide avatarLibrary
   browserActivate browserClearErrors browserCloseTab browserCommand browserEnsure browserExecute
   browserFocus browserGiveBack browserNavigate browserNewTab browserPick browserPreview browserShow
-  browserStop browserTakeover cancelComeBack cancelSide captureInsertion closeMemory closeOtherWorkspaceTabs
+  browserStop browserTakeover cancelComeBack cancelSide captureInsertion closeMemory
   closeOverlay closePanel closeSettings closeSideAppTab closeSideChat closeSignIn
-  closeWorkspaceTab closeWorkspaceTabsToRight composeGoal computerAllowForeground
+  closeWorker closeWorkspaceTab composeGoal computerAllowForeground
   computerAppAnswer computerHandback computerHoldAnswer computerPermission computerProviderRetry
   computerRevokeApp computerSetEnabled computerSetLevel computerShot computerStop
   computerSystemStatus computerTakeover computerTargetIcon connectorAdd connectorCancel connectorClient
@@ -23,13 +23,13 @@ const forwarded = new Set(`
   memoryMove memoryPin memoryRestore memoryTidyUndo memoryView mentionWorkspaceFile newSideChat
   newTerminal noteCards noteHeldCard openBrowser openConnectors openExternalUrl openFile openFiles
   openGroupActivity openHarnessOnboarding openMemory openModels openSession openSettings
-  openSideApp openSideChat persistDraft presets refreshModels revealFolder roomTodoCheck
+  openSideApp openSideChat openWorker persistDraft presets refreshModels revealFolder roomTodoCheck
   roomTodoClear roomTodoRemove runStats saveCapability scheduleCreate scheduleDelete
   scheduleEnable schedulePause scheduleRun scheduleTest schedules secretAllow secretCancel
   secretDecrypt secretDelete secretEncrypt secretRefreshExternal secretSet secretUnlock
   secretUpdate send sendWorker setBotCapability setChatBackground setChatSideAppLayout setDraft setFlags
   setMain setPanelView setPrefs setProviderKey setRightPanelTab setSideAppMode showDetails
-  sideCall signIn stopMemberWork stopRoomWork stopWorker taskCancel taskNote telemetryClientError
+  sideCall signIn startWorker stopMemberWork stopRoomWork stopWorker taskCancel taskNote telemetryClientError
   toggleApproval toggleGoal updateBot updateRoom workerPage
 `.trim().split(/\s+/u))
 

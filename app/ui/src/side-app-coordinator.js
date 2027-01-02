@@ -62,6 +62,7 @@ export function sideAppSnapshot(now) {
     tab: ui.rightPanel?.tab ?? null,
     sessionId: shown ?? null,
     fileTabs: serializable(ui.fileTabs?.[subject?.id ?? pane.id] ?? []),
+    workerTabs: serializable(ui.workerTabs?.[subject?.id ?? pane.id] ?? []),
     browserId: surface === 'agent' && roster.browser !== false ? CLASSIC_BROWSER_OWNER : null,
     registryVersion,
     language,
@@ -93,7 +94,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
   // another. Bridges without state() (tests, older shells) are already aligned.
   const [aligned, setAligned] = useState(() => typeof globalThis.dsBotApp?.sideApp?.state !== 'function')
   const pane = ui.details
-    ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, fileTab: ui.fileTab }
+    ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, fileTab: ui.fileTab, worker: ui.worker }
     : null
   const subject = pane ? (roster.byId?.[pane.id] ?? roster.roomsById?.[pane.id]) : undefined
   const mode = sideAppModeOf(roster.prefs, subject)

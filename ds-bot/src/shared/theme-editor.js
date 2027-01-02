@@ -1,6 +1,6 @@
 // Pure theme-editing & derivation math (Settings -> Appearance and VS Code theme import).
 // Split out of `src/client/themes.js` so desktop cold-start eager JS omits editor-only
-// color derivation while `themes.js` re-exports everything for existing callers/tests.
+// color derivation; editor callers and tests import directly from this module.
 import { isHex, luminance } from './inks.js'
 import { BASE_KEYS, contrast, READABLE } from './appearance.js'
 import { accentInk, bubbleFollows, bubbleTint } from './theme-palette.js'
