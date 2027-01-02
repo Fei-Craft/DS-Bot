@@ -42,6 +42,7 @@ const QODER_CN_SIGN_IN = { file: ['.qoder-cn', '.auth', 'user'] }
 const CLIS = {
   'devin-cli': {
     name: 'Devin CLI', kind: 'acp', command: 'devin', args: ['acp'], version: ['--version'], signIn: 'devin auth login',
+    readOnly: 'none',
     profileEnv: { win32: 'APPDATA', default: 'XDG_DATA_HOME' },
     defaultConfigDir: { win32: ['AppData', 'Roaming', 'devin'], default: ['.local', 'share', 'devin'] },
     // A warm Devin runtime keeps the original MCP bridge even after session/load.
@@ -61,10 +62,10 @@ const CLIS = {
       },
     },
   },
-  'claude-code': { name: 'Claude Code', kind: 'claude', command: 'claude', args: [], version: ['--version'], signIn: 'claude', profileEnv: 'CLAUDE_CONFIG_DIR', defaultConfigDir: ['.claude'], supportsSecretEnv: true, quota: { probe: probeClaudeQuota }, signedIn: { args: ['auth', 'status'], fallback: { file: ['.claude', '.credentials.json'], envDir: 'CLAUDE_CONFIG_DIR' } } },
-  'codex-cli': { name: 'Codex CLI', kind: 'codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', profileEnv: 'CODEX_HOME', defaultConfigDir: ['.codex'], supportsSecretEnv: true, quota: { probe: probeCodexQuota }, signedIn: { args: ['login', 'status'], codexCustomProvider: true } },
+  'claude-code': { name: 'Claude Code', kind: 'claude', readOnly: 'advisory', command: 'claude', args: [], version: ['--version'], signIn: 'claude', profileEnv: 'CLAUDE_CONFIG_DIR', defaultConfigDir: ['.claude'], supportsSecretEnv: true, quota: { probe: probeClaudeQuota }, signedIn: { args: ['auth', 'status'], fallback: { file: ['.claude', '.credentials.json'], envDir: 'CLAUDE_CONFIG_DIR' } } },
+  'codex-cli': { name: 'Codex CLI', kind: 'codex', readOnly: 'sandbox', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', profileEnv: 'CODEX_HOME', defaultConfigDir: ['.codex'], supportsSecretEnv: true, quota: { probe: probeCodexQuota }, signedIn: { args: ['login', 'status'], codexCustomProvider: true } },
   'cursor-cli': {
-    name: 'Cursor CLI', kind: 'acp', command: 'cursor-agent', args: ['acp'], version: ['--version'], signIn: 'cursor-agent login',
+    name: 'Cursor CLI', kind: 'acp', readOnly: 'none', command: 'cursor-agent', args: ['acp'], version: ['--version'], signIn: 'cursor-agent login',
     supportsSecretEnv: true,
     // Verified against cursor-agent 2026.11.11's getAuthFilePath(): with
     // AGENT_CLI_CREDENTIAL_STORE=file, Windows reads %APPDATA%\Cursor\auth.json and
@@ -94,10 +95,10 @@ const CLIS = {
       },
     },
   },
-  'copilot-cli': { name: 'GitHub Copilot', kind: 'acp', command: 'copilot', args: ['--acp'], version: ['--version'], signIn: 'copilot', supportsSecretEnv: true },
-  'gemini-cli': { name: 'Gemini CLI', kind: 'acp', command: 'gemini', args: ['--acp'], version: ['--version'], signIn: 'gemini', supportsSecretEnv: true, signedIn: { file: ['.gemini', 'oauth_creds.json'] } },
+  'copilot-cli': { name: 'GitHub Copilot', kind: 'acp', readOnly: 'none', command: 'copilot', args: ['--acp'], version: ['--version'], signIn: 'copilot', supportsSecretEnv: true },
+  'gemini-cli': { name: 'Gemini CLI', kind: 'acp', readOnly: 'none', command: 'gemini', args: ['--acp'], version: ['--version'], signIn: 'gemini', supportsSecretEnv: true, signedIn: { file: ['.gemini', 'oauth_creds.json'] } },
   'antigravity': {
-    name: 'Antigravity', kind: 'acp', command: 'agy', args: ['acp'], version: ['--version'], signIn: 'agy login',
+    name: 'Antigravity', kind: 'acp', readOnly: 'advisory', command: 'agy', args: ['acp'], version: ['--version'], signIn: 'agy login',
     profileIsolation: true,
     defaultConfigDir: ['.gemini'],
     // agy retries a silent model stream after its own ten-minute timeout without
@@ -166,34 +167,34 @@ const CLIS = {
   // OpenCode 1.x's ACP startup can expose an unauthenticated local HTTP server,
   // so a separate PID does not isolate per-Bot secrets; fail closed on secret env.
   'opencode': {
-    name: 'OpenCode', kind: 'acp', command: 'opencode', args: ['acp'], version: ['--version'], signIn: 'opencode auth login', modelScopedThoughtLevels: true,
+    name: 'OpenCode', kind: 'acp', readOnly: 'none', command: 'opencode', args: ['acp'], version: ['--version'], signIn: 'opencode auth login', modelScopedThoughtLevels: true,
     supportsSecretEnv: false,
     signedIn: { openCodeAuth: true },
   },
-  'cline': { name: 'Cline', kind: 'acp', command: 'cline', args: ['--acp'], version: ['--version'], signIn: 'cline auth', env: { CLINE_SESSION_BACKEND_MODE: 'local' }, supportsSecretEnv: true },
+  'cline': { name: 'Cline', kind: 'acp', readOnly: 'none', command: 'cline', args: ['--acp'], version: ['--version'], signIn: 'cline auth', env: { CLINE_SESSION_BACKEND_MODE: 'local' }, supportsSecretEnv: true },
   // Kilo's ACP startup can expose an unauthenticated local HTTP server, so a
   // separate PID does not isolate per-Bot secrets; fail closed on secret env.
-  'kilo': { name: 'Kilo CLI', kind: 'acp', command: 'kilo', commands: ['kilo', 'kilocode'], args: ['acp'], version: ['--version'], signIn: 'kilo auth', supportsSecretEnv: false },
-  'goose': { name: 'Goose', kind: 'acp', command: 'goose', args: ['acp'], version: ['--version'], signIn: 'goose configure', supportsSecretEnv: true },
+  'kilo': { name: 'Kilo CLI', kind: 'acp', readOnly: 'none', command: 'kilo', commands: ['kilo', 'kilocode'], args: ['acp'], version: ['--version'], signIn: 'kilo auth', supportsSecretEnv: false },
+  'goose': { name: 'Goose', kind: 'acp', readOnly: 'none', command: 'goose', args: ['acp'], version: ['--version'], signIn: 'goose configure', supportsSecretEnv: true },
   // GROK_HOME isolates an account's whole Grok home (auth.json, sessions, leader
   // state); GROK_AUTH_PATH is a single-file escape hatch, so profiles must not
   // override it (BLOCKED_PROFILE_ENV) and isolated probes ignore it.
   // Grok delegates sessions to a shared external leader daemon (~/.grok/leader.sock
   // or a per-profile leader.sock) that is not isolated per Bot session, so shell
   // secret env injection is disabled.
-  'grok-cli': { name: 'Grok Build', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', profileEnv: 'GROK_HOME', defaultConfigDir: ['.grok'], supportsSecretEnv: false, quota: { probe: probeGrokQuota }, signedIn: { grokAuth: true } },
+  'grok-cli': { name: 'Grok Build', kind: 'acp', readOnly: 'none', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', profileEnv: 'GROK_HOME', defaultConfigDir: ['.grok'], supportsSecretEnv: false, quota: { probe: probeGrokQuota }, signedIn: { grokAuth: true } },
   // One route over two installs: Kimi Code 2.x reads KIMI_CODE_HOME then ~/.kimi-code, and
   // Kimi CLI 1.x keeps its login in KIMI_SHARE_DIR (~/.kimi). See probeKimiAuth.
   'kimi-cli': {
-    name: 'Kimi CLI', kind: 'acp', command: 'kimi', args: ['acp'], version: ['--version'], signIn: 'kimi login',
+    name: 'Kimi CLI', kind: 'acp', readOnly: 'none', command: 'kimi', args: ['acp'], version: ['--version'], signIn: 'kimi login',
     // A warm Kimi process keeps the old MCP endpoint on session/load (#3119).
     sessionPerProcess: true,
     supportsSecretEnv: true,
     signedIn: { kimiAuth: true },
   },
-  'qwen-code': { name: 'Qwen Code', kind: 'acp', command: 'qwen', args: ['--acp'], version: ['--version'], signIn: 'qwen', supportsSecretEnv: true, signedIn: { file: ['.qwen', 'oauth_creds.json'] } },
+  'qwen-code': { name: 'Qwen Code', kind: 'acp', readOnly: 'none', command: 'qwen', args: ['--acp'], version: ['--version'], signIn: 'qwen', supportsSecretEnv: true, signedIn: { file: ['.qwen', 'oauth_creds.json'] } },
   'codebuddy': {
-    name: 'CodeBuddy Code', kind: 'acp', command: 'codebuddy', commands: ['codebuddy', 'codebuddy-code'], args: ['--acp'], version: ['--version'], signIn: 'codebuddy',
+    name: 'CodeBuddy Code', kind: 'acp', readOnly: 'none', command: 'codebuddy', commands: ['codebuddy', 'codebuddy-code'], args: ['--acp'], version: ['--version'], signIn: 'codebuddy',
     // CodeBuddy starts each command in a fresh shell rooted at the ACP session cwd (#4431).
     fixedCommandCwd: true,
     // CodeBuddy ACP binds a single project directory per process and drops responses
@@ -207,7 +208,7 @@ const CLIS = {
     signedIn: { appDataFile: { path: ['CodeBuddyExtension', 'Data', 'Public', 'auth', 'Tencent-Cloud.coding-copilot.info'], loggedOut: '.logged-out', has: [['auth', 'accessToken'], ['account']] } },
   },
   'qoder': {
-    name: 'Qoder CLI', kind: 'acp', command: 'qodercli', commands: ['qodercli', 'qoder', ...QODER_CN_COMMANDS], args: ['--acp'], version: ['--version'], signIn: 'qodercli',
+    name: 'Qoder CLI', kind: 'acp', readOnly: 'none', command: 'qodercli', commands: ['qodercli', 'qoder', ...QODER_CN_COMMANDS], args: ['--acp'], version: ['--version'], signIn: 'qodercli',
     supportsSecretEnv: true,
     signInBy: Object.fromEntries(QODER_CN_COMMANDS.map(command => [command, 'qoderclicn'])),
     signedInBy: Object.fromEntries(QODER_CN_COMMANDS.map(command => [command, QODER_CN_SIGN_IN])),
@@ -216,20 +217,44 @@ const CLIS = {
     // signedInBy, so neither edition ever reads the other's credential.
     signedIn: { file: ['.qoder', '.auth', 'user'] },
   },
-  'minimax-code': { name: 'MiniMax Code', kind: 'acp', command: 'mcode', args: ['acp'], version: ['--version'], signIn: 'mcode', supportsSecretEnv: true },
-  'glm-cli': { name: 'GLM Agent', kind: 'acp', command: 'glm-acp-agent', args: [], version: ['--version'], signIn: 'glm-acp-agent --setup', supportsSecretEnv: true },
-  'kiro-cli': { name: 'Kiro CLI', kind: 'acp', command: 'kiro-cli', args: ['acp'], version: ['--version'], signIn: 'kiro-cli login', supportsSecretEnv: true },
+  'minimax-code': { name: 'MiniMax Code', kind: 'acp', readOnly: 'none', command: 'mcode', args: ['acp'], version: ['--version'], signIn: 'mcode', supportsSecretEnv: true },
+  'glm-cli': { name: 'GLM Agent', kind: 'acp', readOnly: 'none', command: 'glm-acp-agent', args: [], version: ['--version'], signIn: 'glm-acp-agent --setup', supportsSecretEnv: true },
+  'kiro-cli': { name: 'Kiro CLI', kind: 'acp', readOnly: 'none', command: 'kiro-cli', args: ['acp'], version: ['--version'], signIn: 'kiro-cli login', supportsSecretEnv: true },
   // Factory Droid runs via `acp-daemon`, which delegates execution to an external
   // daemon not isolated per Bot session; fail closed on shell secret env injection.
-  'factory-droid': { name: 'Factory Droid', kind: 'acp', command: 'droid', args: ['exec', '--output-format', 'acp-daemon'], version: ['--version'], signIn: 'droid', supportsSecretEnv: false },
-  'auggie': { name: 'Auggie CLI', kind: 'acp', command: 'auggie', args: ['--acp'], version: ['--version'], signIn: 'auggie login', supportsSecretEnv: true },
-  'mistral-vibe': { name: 'Mistral Vibe', kind: 'acp', command: 'vibe-acp', args: [], version: ['--version'], signIn: 'vibe', supportsSecretEnv: true },
-  'junie': { name: 'Junie', kind: 'acp', command: 'junie', args: ['--acp=true'], version: ['--version'], signIn: 'junie', supportsSecretEnv: true },
-  'iflow': { name: 'iFlow CLI', kind: 'acp', command: 'iflow', args: ['--experimental-acp'], version: ['--version'], signIn: 'iflow', supportsSecretEnv: true },
+  'factory-droid': { name: 'Factory Droid', kind: 'acp', readOnly: 'none', command: 'droid', args: ['exec', '--output-format', 'acp-daemon'], version: ['--version'], signIn: 'droid', supportsSecretEnv: false },
+  'auggie': { name: 'Auggie CLI', kind: 'acp', readOnly: 'none', command: 'auggie', args: ['--acp'], version: ['--version'], signIn: 'auggie login', supportsSecretEnv: true },
+  'mistral-vibe': { name: 'Mistral Vibe', kind: 'acp', readOnly: 'none', command: 'vibe-acp', args: [], version: ['--version'], signIn: 'vibe', supportsSecretEnv: true },
+  'junie': { name: 'Junie', kind: 'acp', readOnly: 'none', command: 'junie', args: ['--acp=true'], version: ['--version'], signIn: 'junie', supportsSecretEnv: true },
+  'iflow': { name: 'iFlow CLI', kind: 'acp', readOnly: 'none', command: 'iflow', args: ['--experimental-acp'], version: ['--version'], signIn: 'iflow', supportsSecretEnv: true },
 }
 
 // route -> engine, e.g. 'local-codex-cli'. `id` is the CLI's name without the prefix.
 export const ENGINES = Object.fromEntries(Object.entries(CLIS).map(([id, spec]) => [`${ROUTE_PREFIX}${id}`, { ...spec, id }]))
+
+export const READ_ONLY_TIERS = Object.freeze(['sandbox', 'advisory', 'none'])
+
+// Resolves a local-agent route, full model ref (`<route>/<model>`), or engine spec
+// to its verified read-only enforcement tier:
+//   - 'sandbox': native OS read-only sandbox (local-codex-cli)
+//   - 'advisory': mode/tool-restriction read-only without OS sandbox (local-claude-code, local-antigravity)
+//   - 'none': unverified ACP engine, custom ACP (`local-acp-*`), or unknown ref (fail-closed)
+export function readOnlyTierOf(refOrSpec) {
+  if (refOrSpec === undefined || refOrSpec === null) return 'none'
+  if (typeof refOrSpec === 'object') {
+    const tier = refOrSpec.readOnly
+    return tier === 'sandbox' || tier === 'advisory' ? tier : 'none'
+  }
+  if (typeof refOrSpec !== 'string') return 'none'
+  const trimmed = refOrSpec.trim()
+  if (trimmed === '') return 'none'
+  const slash = trimmed.indexOf('/')
+  const route = slash === -1 ? trimmed : trimmed.slice(0, slash)
+  const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
+  const spec = ENGINES[baseRoute]
+  const tier = spec?.readOnly
+  return tier === 'sandbox' || tier === 'advisory' ? tier : 'none'
+}
 
 // Whether an engine can isolate per-session DS Bot Secrets ($DSH_SECRET_*) in a
 // dedicated child process environment without leaking them to sibling sessions.
@@ -860,6 +885,7 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
       return {
         name: entry.name,
         kind: 'acp',
+        readOnly: 'none',
         command: entry.command,
         args: entry.args ?? [],
         custom: true,

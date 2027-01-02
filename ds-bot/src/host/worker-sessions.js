@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { LAZY_MCP_TOOLS, SOURCE_KIND, TASK_HIDDEN_GLOBAL_TOOLS, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
+import { LAZY_MCP_TOOLS, SOURCE_KIND, TASK_HIDDEN_GLOBAL_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL, WORKER_TOOLS } from './constants.js'
 import { isContextOnlySource } from './context-messages.js'
 import { sameImOrigin } from './im/origin.js'
 import { splitRef } from './text.js'
@@ -25,6 +25,46 @@ const routerTools = new Set([
 const privateTools = new Set(TEAM_TOOLS.filter(name => ![
   ...workerOnly, ...LAZY_MCP_TOOLS, 'read_browser', 'open_browser', 'read_document', 'list_capabilities', 'use_pack', 'drop_pack',
 ].includes(name)))
+// Deterministic read-only blocklist enforced in both allowed() and tools/execute
+// so DSH 0.2.2 toolSet caching and bridged MCP calls cannot bypass read-only mode.
+const readOnlyBlockedTools = new Set([
+  'write', 'edit', 'apply_patch', 'str_replace_editor',
+  'multi_edit', 'notebook_edit', 'delete_file', 'remove_file',
+  'move_file', 'rename_file', 'create_file', 'mkdir',
+  'bash', 'pwsh', 'shell', VAULT_SHELL_TOOL,
+  'terminal_open', 'terminal_send', 'terminal_close', 'terminal_signal',
+  'run_code', 'wait_for_script', 'cua_run_code', 'job_kill',
+  'working_directory', 'enter_worktree', 'exit_worktree', 'load_workspace_dependencies',
+  'schedule_create', 'schedule_edit', 'schedule_delete', 'group_schedule_create', 'schedule_script',
+  'create_goal', 'update_goal', 'team_task_create', 'team_task_update',
+  'subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code',
+  'send_message', 'session_send_message', 'interrupt_agent', 'timeline_reply',
+  'install_plugin', 'uninstall_plugin', 'plugin_manager',
+  'use_pack', 'drop_pack',
+  'mail_send', 'mail_draft', 'mail_update',
+  'x_post_tweet', 'x_delete_tweet', 'x_like_post', 'x_repost', 'x_bookmark_post', 'x_send_dm',
+  'document_convert', 'document_recalculate', 'office_convert', 'office_recalculate',
+  'open_browser', 'browser_exec', 'browser_task',
+  'browser_open', 'browser_click', 'browser_type', 'browser_select', 'browser_press',
+  'browser_upload', 'browser_tabs', 'browser_back', 'browser_handoff', 'browser_resume',
+  'computer_handoff',
+])
+const isReadOnlyBlockedTool = name => typeof name === 'string' && (
+  readOnlyBlockedTools.has(name)
+  || name.startsWith('cua_')
+  || name.startsWith('computer_')
+  || name.startsWith('subagent_')
+)
+const workerAccess = w => (w?.access === 'read' ? 'read' : 'write')
+function normalizeAccess(raw) {
+  if (raw === undefined) return 'write'
+  if (raw === 'read' || raw === 'write') return raw
+  throw new Error("Choose a supported access mode ('read' or 'write')")
+}
+const readOnlyUnsupported = model => Object.assign(
+  new Error(`READ_ONLY_UNSUPPORTED: ${model} does not have verified read-only support; choose a supported model or local agent, or use write access`),
+  { code: 'READ_ONLY_UNSUPPORTED' },
+)
 const required = description => ({ type: 'string', required: true, description })
 const workerId = required('Exact worker_id from worker_start or worker_list.')
 const wakesTurn = message => !isContextOnlySource(message?.source) && message?.source?.role !== 'task-handoff'
@@ -41,7 +81,7 @@ const receiptText = w => {
 }
 const briefOf = w => ({
   id: w.id, botId: w.botId, roomId: w.roomId, title: w.title, status: w.status, model: w.model,
-  profile: w.profile, revision: w.revision, delivery: w.delivery, runCount: w.runCount,
+  profile: w.profile, access: workerAccess(w), revision: w.revision, delivery: w.delivery, runCount: w.runCount,
   parentSessionId: w.parentSessionId, parentTurn: w.parentTurn,
   resultSessionId: w.resultSessionId, resultTurn: w.resultTurn, finishedAt: w.finishedAt,
   ...(w.hasOlder ? { hasOlder: true } : {}),
@@ -99,7 +139,7 @@ export function install(rt) {
     }
     if (w.sessionId) owners.set(w.sessionId, w)
     for (const sid of w.previousSessions ?? []) {
-      owners.set(sid, { id: w.id, botId: w.botId, roomId: w.roomId, workDir: w.workDir, sessionId: sid, model: w.model, color: w.color, status: 'retired' })
+      owners.set(sid, { id: w.id, botId: w.botId, roomId: w.roomId, workDir: w.workDir, sessionId: sid, model: w.model, color: w.color, access: workerAccess(w), status: 'retired' })
     }
   }
   function index() {
@@ -142,16 +182,45 @@ export function install(rt) {
     // The journal is authoritative. A team revision invalidates subscribed roster views.
     void rt.save().catch(error => rt.warn('ds-bot: worker revision: %s', error.message))
   }
+  const workerAccessOf = sessionId => {
+    const w = workerOf(sessionId)
+    return w ? workerAccess(w) : undefined
+  }
+  function checkReadOnlySupport(accessMode, model) {
+    if (accessMode !== 'read') return
+    if (rt.isLocalAgentRef?.(model) !== true) return
+    const tier = rt.localAgentReadOnlyTier?.(model)
+    if (tier !== 'sandbox' && tier !== 'advisory') throw readOnlyUnsupported(model)
+  }
   function allowed(id, name, options) {
     if (router(id, options)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
     if (commands.has(name)) return false
-    if (owners.has(id)) return !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
+    if (owners.has(id)) {
+      if (workerAccess(workerOf(id)) === 'read' && isReadOnlyBlockedTool(name)) return false
+      return !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
+    }
     return !workerOnly.has(name)
   }
   ctx.on('tools/execute', async function guardWorkerTools(exec, next) {
     const id = exec.agent?.id ?? exec.agent?.session?.id
+    const w = workerOf(id)
+    if (w && workerAccess(w) === 'read') {
+      // DSH ToolDispatchExecution supplies `arguments` and `definition` (keep `args`/`tool` fallback for unit mocks).
+      const callArgs = exec.arguments ?? exec.args
+      const targetName = exec.name === 'mcp_call' && typeof callArgs?.name === 'string' ? callArgs.name.trim() : undefined
+      const annotations = targetName
+        ? ctx.tools?.get?.(targetName, exec.agent)?.annotations
+        : (exec.definition?.annotations ?? exec.tool?.annotations
+          ?? (exec.name?.startsWith('mcp__') ? ctx.tools?.get?.(exec.name, exec.agent)?.annotations : undefined))
+      if (isReadOnlyBlockedTool(exec.name)
+        || (targetName && isReadOnlyBlockedTool(targetName))
+        || annotations?.readOnlyHint === false
+        || annotations?.destructiveHint === true) {
+        throw new Error(`Tool "${exec.name}" is blocked in read-only Worker mode.`)
+      }
+    }
     if (!allowed(id, exec.name, { executing: true })) throw new Error('This tool is not available in this session.')
-    if (owners.has(id) && workerOf(id).status !== 'running') throw new Error('Worker is not running.')
+    if (w && w.status !== 'running') throw new Error('Worker is not running.')
     return next()
   }, { prepend: true })
   ctx.on('agent/pre-step', async ({ agent, step, messages }, next) => {
@@ -465,10 +534,13 @@ export function install(rt) {
     try {
       const bot = rt.botOf(w.botId)
       if (bot.workMode !== 'router') throw new Error('This Bot is no longer in Router mode')
+      // Defense-in-depth: refuse Tier C / unverified local CLIs before creating any session.
+      checkReadOnlySupport(workerAccess(w), w.model)
       const dir = w.workDir
       await checkWorkerFolder(w)
       const model = await rt.resolveModel(w.model, { cwd: dir })
       if (model !== w.model) throw new Error('The selected Worker model is not available')
+      checkReadOnlySupport(workerAccess(w), model)
       if (!current(w) || journal().get(w.id).status !== 'starting') return
       if (!w.sessionId) {
         const sid = await rt.createSession(`${bot.name}: ${w.title}`, { dir, bot: { ...bot, model }, agentPreset: w.agentPreset })
@@ -745,7 +817,9 @@ export function install(rt) {
   function makeBrief(bot, args, exec) {
     requireRouter(bot.id)
     if (!args.goal?.trim()) throw new Error('A Worker needs a goal')
+    const accessMode = normalizeAccess(args.access)
     const route = workerRoute(bot, rt.state?.prefs?.workerConfig, args)
+    checkReadOnlySupport(accessMode, route.model)
     const roomId = roomIdOf(exec.agent.id)
     if (retiringOwner(bot.id, roomId)) throw new Error('Worker owner is being removed')
     if (roomId && !rt.roomOf(roomId)?.members.includes(bot.id)) throw new Error('Unknown group member')
@@ -760,7 +834,7 @@ export function install(rt) {
     const attachments = args.include_attachments
       ? (last?.data?.content ?? []).filter(b => ['file', 'image'].includes(b.type) && b.attachment) : []
     return {
-      botId: bot.id, roomId, ...route, answerOnly: args.answer_only === true,
+      botId: bot.id, roomId, ...route, access: accessMode, answerOnly: args.answer_only === true,
       parentSessionId: exec.agent.id, parentTurn, delivery,
       imOrigin: rt.captureImOrigin?.(exec.agent.id, roomId),
       title: redact({ botId: bot.id, roomId }, args.title?.trim() || args.goal.trim()).split('\n')[0].slice(0, 120),
@@ -778,16 +852,19 @@ export function install(rt) {
     return { worker_id: worker.id, ...briefOf(worker) }
   }
   /** The user's own order, from the panel: any configured model, and a result card in the chat. */
-  function startUserWorker(botId, { goal, model, profile, effort }, key) {
+  function startUserWorker(botId, { goal, model, profile, effort, access: rawAccess }, key) {
     const bot = rt.botOf(botId)
     if (!bot || retiringOwner(botId)) throw new Error('Unknown Bot')
     requireRouter(botId)
     if (typeof goal !== 'string' || !goal.trim()) throw new Error('A Worker needs a goal')
     // A configured model's ID may hold spaces, so only its two parts are required.
     if (model && !splitRef(model)?.model.trim()) throw new Error('Choose a Worker model or local agent')
+    const accessMode = normalizeAccess(rawAccess)
+    const route = workerRoute(model ? { ...bot, workerModel: model } : bot, rt.state?.prefs?.workerConfig, profile ? { profile, model, effort } : { effort })
+    checkReadOnlySupport(accessMode, route.model)
     const parentSessionId = rt.chatOf(botId)
     const { worker, created } = journal().accept({
-      botId, ...workerRoute(model ? { ...bot, workerModel: model } : bot, rt.state?.prefs?.workerConfig, profile ? { profile, model, effort } : { effort }),
+      botId, ...route, access: accessMode,
       answerOnly: false, fromUser: true, delivery: 'direct', parentSessionId, parentTurn: lastTurnOf(parentSessionId),
       title: redact({ botId }, goal.trim()).split('\n')[0].slice(0, 120),
       workDir: rt.workDirOf({ botId }) ?? rt.teamFolder(), input: [goal.trim()], attachments: [],
@@ -828,6 +905,7 @@ export function install(rt) {
     context: { type: 'string', description: 'Only facts this task needs' },
     deliverable: { type: 'string', description: 'Expected result and how to verify it' },
     answer_only: { type: 'boolean', description: 'Only when the answer itself is the entire deliverable, never for commands or external changes.' },
+    access: { type: 'string', enum: ['read', 'write'], description: "Task access level: 'read' (read-only research/review; mutating tools blocked and unsupported local CLIs rejected) or 'write' (default). Immutable for the Worker's lifetime." },
     profile: { type: 'string', description: 'Named team Worker profile id. Omit for the default executor.' },
     delivery: { type: 'string', description: 'synthesize (default in a private chat: wake me to report the result), direct (default and required in groups; in a private chat only a result card appears and I am not woken), or silent (only surface questions and exceptions).' },
     model: { type: 'string', description: 'Only if explicitly requested: one configured model ref' },
@@ -839,17 +917,19 @@ export function install(rt) {
       properties: {
         title: required('Task title'), goal: required('Independent objective'), context: { type: 'string' }, deliverable: { type: 'string' },
         profile: { type: 'string' }, include_attachments: { type: 'boolean' }, answer_only: { type: 'boolean' },
+        access: { type: 'string', enum: ['read', 'write'] },
       },
     } },
   }, (bot, args, exec, key) => {
     checkBatchSize(args.tasks)
-    const { workers, created } = journal().acceptBatch(args.tasks.map(task => makeBrief(bot, task, exec)), key)
+    const briefs = args.tasks.map(task => makeBrief(bot, task, exec))
+    const { workers, created } = journal().acceptBatch(briefs, key)
     if (created) {
       // New orders have no Session yet. Invalidate the roster once per batch.
       changed(workers[0])
       schedule()
     }
-    return workers.map(w => ({ worker_id: w.id, title: w.title, status: w.status, revision: w.revision }))
+    return workers.map(w => ({ worker_id: w.id, title: w.title, status: w.status, revision: w.revision, access: workerAccess(w) }))
   })
   tool('worker_list', 'List pending and recent Workers in this conversation. Only fetch earlier pages when needed.', {
     before: { type: 'string', description: 'Use the last worker_id marked has_older to fetch earlier results.' },
@@ -857,13 +937,14 @@ export function install(rt) {
     const roomId = roomIdOf(exec.agent.id)
     const before = args.before && access(bot.id, args.before, roomId)
     return journal().page(bot.id, roomId, before).map(w => ({
-      worker_id: w.id, title: w.title, status: w.status, revision: w.revision, ...(w.hasOlder ? { has_older: true } : {}),
+      worker_id: w.id, title: w.title, status: w.status, revision: w.revision, access: workerAccess(w), ...(w.hasOlder ? { has_older: true } : {}),
     }))
   })
   tool('worker_send', 'Revise a running task at its next safe boundary or continue a settled one.', {
     worker_id: workerId, message: required('Correction, answer or follow-up'),
     expected_revision: { type: 'integer', required: true, description: 'Revision from the question or latest Worker state. Never retry a stale answer against a newer revision.' },
   }, (bot, args, exec, key) => {
+    if (args.access !== undefined) throw new Error('Worker access mode is immutable; start a new Worker instead')
     const roomId = roomIdOf(exec.agent.id)
     return sendWorker(bot.id, args.worker_id, args.message, key, args.expected_revision, rt.captureImOrigin?.(exec.agent.id, roomId), roomId)
   })
@@ -920,7 +1001,7 @@ export function install(rt) {
     if (w?.status === 'running') live.local(w, doing, keepWaiting, step && redact(w, step))
   }
   Object.assign(rt, {
-    workerWorkView, noteWorkerActivity,
+    workerWorkView, noteWorkerActivity, workerAccessOf,
     redactWorkerText: (sessionId, text) => redact(workerOf(sessionId), text),
     isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
     startUserWorker, stopWorker, stopRoomWorkers, sendWorker, retireWorkers, inspectWorker,

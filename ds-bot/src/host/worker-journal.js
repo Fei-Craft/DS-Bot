@@ -103,6 +103,9 @@ export function workerJournal(db, transaction) {
     })
   }
   function accept(brief, key) {
+    if (brief.access !== undefined && brief.access !== 'read' && brief.access !== 'write') {
+      throw new Error("Choose a supported access mode ('read' or 'write')")
+    }
     return once(key, () => put({
       ...brief, id: `${WORKER_REF_PREFIX}${randomUUID()}`, runId: randomUUID(), status: 'queued',
       color: pickWorkerColor(latest(brief.botId).map(workerColor)),
@@ -195,6 +198,10 @@ export function workerJournal(db, transaction) {
     return transaction(() => {
       const w = get(worker.id)
       if (!w || w.botId !== worker.botId || w.runId !== worker.runId || !expected.includes(w.status)) return undefined
+      // Access mode is immutable for a Worker's entire lifetime (never escalate read -> write).
+      if (Object.hasOwn(patch, 'access') && patch.access !== w.access) {
+        throw new Error('Worker access mode is immutable')
+      }
       return put({ ...w, ...patch })
     })
   }
@@ -263,8 +270,12 @@ export function workerJournal(db, transaction) {
       if (w.status === 'retired') return w
       db.prepare('DELETE FROM worker_room_receipts WHERE worker_id=?').run(w.id)
       db.prepare('DELETE FROM worker_actions WHERE worker_id=?').run(w.id)
-      const { id, botId, roomId, sessionId, previousSessions, model, workDir } = w
-      return put({ id, botId, roomId, sessionId, previousSessions, model, workDir, status: 'retired', runId: randomUUID() })
+      const { id, botId, roomId, sessionId, previousSessions, model, workDir, access } = w
+      return put({
+        id, botId, roomId, sessionId, previousSessions, model, workDir,
+        ...(access !== undefined ? { access } : {}),
+        status: 'retired', runId: randomUUID(),
+      })
     })
   }
   function forget(id) {

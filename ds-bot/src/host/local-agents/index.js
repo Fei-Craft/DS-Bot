@@ -31,6 +31,7 @@ import {
   MIN_GROK_SOCKET_VERSION,
   MODES,
   profileRoute,
+  readOnlyTierOf,
   signInFor,
   signedInFor,
   splitProfileRoute,
@@ -103,12 +104,22 @@ export function versionSupportsFork(kind, version) {
   return false
 }
 
+export { readOnlyTierOf }
+export const localAgentReadOnlyTier = readOnlyTierOf
+
+function isReadOnlyWorker(rt, sessionId) {
+  if (sessionId === undefined || sessionId === null) return false
+  return rt?.workerAccessOf?.(sessionId) === 'read' || rt?.workerOwners?.get?.(sessionId)?.access === 'read'
+}
+
 // The preset a Session runs on: its group's, else its Bot's, else DSH's default — the one
 // a Bot without a preset of its own is shown with (permissions.js keeps it applied to the
 // Session). A hard-coded workspace-write made a local agent open in a stricter mode than
 // the setting the user saw, so its tool calls went through the CLI's permission prompt
 // instead of the mode they asked for (#1539).
 export function presetOf(rt, sessionId) {
+  // Read-only Workers cap below any Bot/Room permission and never widen.
+  if (isReadOnlyWorker(rt, sessionId)) return 'read-only'
   const bot = rt.botOf(rt.selfOf(sessionId))
   const room = rt.roomOf(executionRoomId(rt, sessionId))
   // Approval review is DS Bot's own policy, not a sandbox preset: the Session
@@ -123,7 +134,10 @@ export function presetOf(rt, sessionId) {
 
 // A Session with no Bot that runs read-only, by its own preset or that fallback,
 // holds it only if the CLI takes the mode, so its turns need the mode.
-function requiredPresetOf(rt, sessionId) {
+// Read-only Workers always require read-only enforcement so ACP engines fail closed
+// if mode negotiation is refused or dropped mid-turn.
+export function requiredPresetOf(rt, sessionId) {
+  if (isReadOnlyWorker(rt, sessionId)) return 'read-only'
   const bot = rt.botOf(rt.selfOf(sessionId))
   const room = rt.roomOf(executionRoomId(rt, sessionId))
   return bot === undefined && room === undefined && presetOf(rt, sessionId) === 'read-only' ? 'read-only' : undefined
@@ -865,6 +879,7 @@ export function install(rt, {
     },
     presetFor: sessionId => presetOf(rt, sessionId),
     requiredPresetFor: sessionId => requiredPresetOf(rt, sessionId),
+    readOnlyWorkerFor: sessionId => isReadOnlyWorker(rt, sessionId),
     freshMemoryView: sessionId => rt.freshMemoryView?.(sessionId),
     onCompaction: (sessionId, info) => {
       rt.contextRuntime?.bumpEpoch(sessionId, info?.reason ?? 'cli-compaction')
@@ -1131,12 +1146,14 @@ export function install(rt, {
     output,
     localAgentOnly: true,
     async execute(args, exec) {
+      const sid = exec.agent?.session?.id
       if (exec.signal?.aborted) {
-        adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'deny')
+        adapter.recordApprovalDecision(sid, exec.rootCallId ?? exec.callId, 'deny')
         return JSON.stringify({ decision: 'deny' })
       }
-      if (rt.isFullAccessSession?.(exec.agent)) {
-        adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'allow')
+      const readOnly = sid !== undefined && (isReadOnlyWorker(rt, sid) || presetOf(rt, sid) === 'read-only')
+      if (!readOnly && rt.isFullAccessSession?.(exec.agent)) {
+        adapter.recordApprovalDecision(sid, exec.rootCallId ?? exec.callId, 'allow')
         return JSON.stringify({ decision: 'allow' })
       }
       const approval = ctx.get?.('approval')
@@ -1153,7 +1170,7 @@ export function install(rt, {
       const evidence = adapter.approvalEvidence(exec.agent.session.id, exec.callId)
         ?? (exec.rootCallId !== undefined ? adapter.approvalEvidence(exec.agent.session.id, exec.rootCallId) : undefined)
       const outcome = await (rt.requestActionApproval
-        ? rt.requestActionApproval(request, evidence, { allowFullAccess: true })
+        ? rt.requestActionApproval(request, evidence, { allowFullAccess: !readOnly })
         : approval.request(request))
       // The adapter decides the CLI's option from this structured result;
       // only an explicit {"decision":"allow"} counts. Report it in-process too:
@@ -2073,6 +2090,7 @@ export function install(rt, {
   Object.assign(rt, {
     isLocalAgentRoute, isLocalAgentRef, engineOf, engineOfBot, localAgentOf, isLocalAgentSession,
     localAgentCapability,
+    localAgentReadOnlyTier: ref => readOnlyTierOf(ref),
     localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels, localAgentWorkspaceModels,
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),
