@@ -277,7 +277,7 @@ function MapView({ node, lookup, setInput, t = english, editable = true, ask }) 
         }
       }
     };
-  }, [data, editable, docScheme, cardThemeTick]);
+  }, [data, docScheme, cardThemeTick]);
   useEffect(() => {
     syncRoutes();
   }, [geo]);

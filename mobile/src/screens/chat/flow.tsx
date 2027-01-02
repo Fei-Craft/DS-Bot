@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Pressable, ScrollView, Text, View } from 'react-native'
 import Svg, { Path, Rect, Text as SvgText } from 'react-native-svg'
 import { flowGraph, flowSteps, preferDiagram, routeDiagram } from '../../../../ds-bot/src/deep-view/flow-diagram.js'
@@ -22,6 +22,7 @@ export function FlowNode({ node, p, selected, onSelect }: Props) {
   const showGraph = !steps || (diagram ?? preferDiagram(steps))
   const layout = useMemo(() => showGraph ? routeDiagram(graph) : null, [graph, showGraph])
   const [inspected, setInspected] = useState<string>()
+  useEffect(() => { setInspected(undefined) }, [graph, selected, onSelect])
   const active = onSelect ? selected : inspected ?? selected
   const picked = graph.nodes.find(item => item.id === active)
   const toggle = (id: string) => (onSelect ?? setInspected)(active === id ? '' : id)

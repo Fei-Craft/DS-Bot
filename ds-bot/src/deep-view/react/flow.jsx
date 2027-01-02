@@ -45,6 +45,9 @@ export function FlowView({ node, lookup, setInput, t = english, editable = true,
   }, [graph, picked, editable])
   useEffect(() => {
     if (expanded && !showDiagram) {
+      drag.current = null
+      fixed.current = undefined
+      suppressClick.current = false
       setExpanded(false)
       setZoom(1)
     }
@@ -89,11 +92,17 @@ export function FlowView({ node, lookup, setInput, t = english, editable = true,
     fixed.current = undefined
   }
   const changeMode = (next) => {
+    drag.current = null
+    fixed.current = undefined
+    suppressClick.current = false
     setDiagram(next)
     setHover('')
     setInspected(undefined)
   }
   const close = () => {
+    drag.current = null
+    fixed.current = undefined
+    suppressClick.current = false
     setExpanded(false)
     setZoom(1)
     setHover('')

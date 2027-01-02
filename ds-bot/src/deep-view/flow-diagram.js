@@ -6,16 +6,26 @@ const coordinate = (n) => n !== undefined && Number.isFinite(n) ? Math.min(16000
 // Deterministic across server rendering and the browser. Keep long labels
 // available in the accessible name, SVG title and selected-node details.
 function textBox(text, size, limit) {
+  const chars = [...text]
   const lines = []
   let line = ''
   let width = 0
   let widest = 0
-  for (const char of text) {
+  for (let i = 0; i < chars.length; i += 1) {
+    const char = chars[i]
     const advance = size * (char.codePointAt(0) > 255 ? 1.04 : /[il .,:|]/.test(char) ? .36 : /[MW@]/.test(char) ? .94 : .59)
     if (width + advance > limit || char === '\n') {
       if (lines.length) {
-        line = [...line].slice(0, -1).join('') + '…'
-        widest = limit
+        if (char === '\n') {
+          const rest = chars.slice(i + 1).join('').trim()
+          if (rest) {
+            line = width + size * .59 > limit ? [...line].slice(0, -1).join('') + '…' : line.trimEnd() + '…'
+            widest = Math.min(limit, Math.max(widest, width + size * .59))
+          }
+        } else {
+          line = [...line].slice(0, -1).join('') + '…'
+          widest = limit
+        }
         break
       }
       lines.push(line.trim())
@@ -43,9 +53,14 @@ export function flowGraph(view) {
       height: lines.length === 1 ? 50 : 62, x: coordinate(item.x) + 90, y: coordinate(item.y) + 32 })
   }
   const edges = []
+  const edgeIds = new Set()
+  let nextEdge = 0
   for (const item of Array.isArray(view.edges) ? view.edges : []) {
     if (!item || item.source === item.target || !ids.has(item.source) || !ids.has(item.target)) continue
-    edges.push({ ...item, id: item.id || 'edge-' + edges.length, tone: toneOf(item.tone),
+    let edgeId = typeof item.id === 'string' && item.id !== '' ? item.id : ''
+    while (!edgeId || edgeIds.has(edgeId)) edgeId = 'edge-' + nextEdge++
+    edgeIds.add(edgeId)
+    edges.push({ ...item, id: edgeId, tone: toneOf(item.tone),
       width: item.width && Number.isFinite(item.width) ? Math.min(6, Math.max(1, item.width)) : undefined })
   }
   const groups = (Array.isArray(view.groups) ? view.groups : []).flatMap(group => {

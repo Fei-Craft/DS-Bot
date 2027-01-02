@@ -1,11 +1,30 @@
 // Bridges a local agent's stdio MCP transport to DS Bot's loopback Streamable HTTP MCP server.
 // Keep zero relative imports so packaged builds can copy this single file out of app.asar.
+import { isIP } from 'node:net'
 import { createInterface } from 'node:readline'
 
 const url = process.env.DSBOT_MCP_URL || process.argv[2]
 const token = process.env.DSBOT_MCP_TOKEN || process.argv[3]
 
 if (!url || !token) process.exit(1)
+
+// The bridge only talks to DS Bot's loopback MCP server. When an inheriting
+// parent CLI sets NODE_USE_ENV_PROXY=1 + HTTP_PROXY (or --use-env-proxy),
+// Node's lazy undici proxy dispatcher would otherwise route loopback traffic
+// through the proxy and fail with `fetch failed`. Exempt loopback before the
+// first fetch so ACP and Codex stdio bridges always connect directly.
+try {
+  const host = new URL(url).hostname.toLowerCase()
+  const isLoopback = host === 'localhost'
+    || host === '::1'
+    || host === '[::1]'
+    || (isIP(host) === 4 && host.startsWith('127.'))
+  if (isLoopback) {
+    const bypass = host === '::1' || host === '[::1]' ? '::1,[::1]' : host
+    process.env.NO_PROXY = bypass
+    if (process.platform !== 'win32') process.env.no_proxy = bypass
+  }
+} catch {}
 
 const STDIN_CLOSE_GRACE_MS = 2_000
 

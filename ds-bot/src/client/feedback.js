@@ -99,7 +99,7 @@ export function FeedbackPage({ actions, run, Section, Row }) {
   const total = (report?.total ?? 0) + browserErrors.length
   const shown = entries.slice(0, 8)
   return [
-    h(Section, { key: 'report', title: t('Report a problem') },
+    h(Section, { key: 'report', title: t('Report a problem'), tour: 'feedback-report' },
       h('div', { className: 'bt-set-row bt-set-paste bt-fb-what' },
         h('textarea', { id: 'bt-fb-what', className: 'bt-input bt-input-area', value: what, maxLength: WHAT_MAX, 'aria-label': t('What happened?'), placeholder: t('What happened?'), onChange: event => setWhat(event.target.value) })),
       h(Row, { label: h(InfoLabel, { label: t('Diagnostics'), info: t('Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.') }), settingId: 'feedback-diagnostics' },
@@ -113,6 +113,7 @@ export function FeedbackPage({ actions, run, Section, Row }) {
     h(Section, {
       key: 'errors',
       title: report ? t('Recent errors · {count}', { count: total }) : t('Recent errors'),
+      tour: 'feedback-errors',
       settingId: 'feedback-error-log',
       action: h('div', { className: 'bt-fb-actions' },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: downloadLog }, t('Download')),
