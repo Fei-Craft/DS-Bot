@@ -1757,10 +1757,14 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (event?.type !== 'compaction') return
     live.acpUsage = undefined
     if (event.status === 'started') {
+      const sameIdAsInferred = live.pendingInferredCompaction?.compactionId !== undefined
+        && typeof event.compactionId === 'string' && event.compactionId !== ''
+        && live.pendingInferredCompaction.compactionId === event.compactionId
       // Explicit started begins a distinct compaction (e.g. /compact right after
-      // a silent drop), so clear any prior silent-drop dedupe slot.
-      live.pendingInferredCompaction = undefined
-      live.compacting = { session: live.engineSession, before: live.context }
+      // a silent drop), unless it carries the same compactionId as the already-counted
+      // silent drop.
+      if (!sameIdAsInferred) live.pendingInferredCompaction = undefined
+      live.compacting = { session: live.engineSession, before: live.context, alreadyCounted: sameIdAsInferred }
       live.context = { ...live.context, stale: true }
       return
     }
@@ -1774,6 +1778,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const pendingInferred = live.pendingInferredCompaction
     live.pendingInferredCompaction = undefined
+    if (during?.alreadyCounted === true) return
     const idMismatch = pendingInferred?.compactionId !== undefined
       && typeof event.compactionId === 'string' && event.compactionId !== ''
       && pendingInferred.compactionId !== event.compactionId
@@ -1793,14 +1798,33 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.promptHash = undefined
       if (Object.hasOwn(live, 'promptHashBefore')) live.promptHashBefore = undefined
     }
-    // Drop pre-compaction memory updates/snapshots from pendingContext and
-    // flushedContext; the next step in the new epoch injects fresh full own+group
-    // memory snapshots.
-    if (Array.isArray(live.pendingContext) && live.pendingContext.length > 0) {
-      live.pendingContext = live.pendingContext.filter(entry => !MEMORY_CONTEXT_KINDS.has(entry.kind ?? entry.key))
+    // Drop pre-compaction memory updates/snapshots from pendingContext, flushedContext,
+    // queued prompts, and pending retries; the next step in the new epoch injects fresh
+    // full own+group memory snapshots and (for ACP) team instructions.
+    const stripMemory = list => (Array.isArray(list) && list.length > 0
+      ? list.filter(entry => !MEMORY_CONTEXT_KINDS.has(entry.kind ?? entry.key))
+      : list)
+    const scrubEntry = (entry) => {
+      if (!entry || typeof entry !== 'object') return
+      if (Array.isArray(entry.flushedContext) && entry.flushedContext.length > 0) {
+        entry.flushedContext = stripMemory(entry.flushedContext)
+      }
+      if (live.spec.kind === 'acp') {
+        if (Object.hasOwn(entry, 'promptHash')) entry.promptHash = undefined
+        if (entry.delivery && typeof entry.delivery === 'object' && entry.delivery.promptHash !== undefined) {
+          entry.delivery = { ...entry.delivery, promptHash: undefined }
+        }
+      }
     }
-    if (Array.isArray(live.flushedContext) && live.flushedContext.length > 0) {
-      live.flushedContext = live.flushedContext.filter(entry => !MEMORY_CONTEXT_KINDS.has(entry.kind ?? entry.key))
+    live.pendingContext = stripMemory(live.pendingContext)
+    live.flushedContext = stripMemory(live.flushedContext)
+    if (Array.isArray(live.queue)) {
+      for (const entry of live.queue) scrubEntry(entry)
+    }
+    scrubEntry(live.pendingAttempt)
+    scrubEntry(live.staleRecovery?.attempt)
+    if (Array.isArray(live.staleRecovery?.queue)) {
+      for (const entry of live.staleRecovery.queue) scrubEntry(entry)
     }
     live.contextDirty = false
     this.deps.saveRecord(live.sessionId, this.recordOf(live))

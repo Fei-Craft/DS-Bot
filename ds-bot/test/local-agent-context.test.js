@@ -2133,3 +2133,55 @@ test('CLI profile config update and removal drop persisted and in-memory windows
   assert.equal(rt.state.localAgents.windows[route], undefined)
   assert.equal(adapter.windows.size, 0)
 })
+
+test('recordCompletedCompaction scrubs pre-compaction memory and promptHash from queued prompts and pending attempts, and deduplicates same-compactionId started+completed', async () => {
+  const saved = []
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    record: () => ({}),
+    saveRecord: (id, rec) => saved.push([id, rec]),
+  })
+  const live = {
+    sessionId: 's-queue',
+    route: 'local-acp-test',
+    spec: { kind: 'acp' },
+    engineSession: { id: 'es-1' },
+    model: 'm1',
+    compactions: 0,
+    promptHash: 'old-hash',
+    promptHashBefore: 'older-hash',
+    pendingContext: [{ kind: 'ds-bot-own-memory', text: 'stale-mem' }, { kind: 'other', text: 'keep-other' }],
+    flushedContext: [{ kind: 'ds-bot-group-memory', text: 'stale-own' }, { kind: 'other', text: 'keep-flushed' }],
+    queue: [
+      {
+        blocks: [{ type: 'text', text: 'queued prompt' }],
+        flushedContext: [{ kind: 'ds-bot-memory-update', text: 'queued-stale-mem' }, { kind: 'other', text: 'keep-queued' }],
+        promptHash: 'old-hash',
+        delivery: { id: 'd1', promptHash: 'old-hash' },
+      },
+    ],
+    pendingAttempt: {
+      flushedContext: [{ kind: 'ds-bot-group-memory', text: 'attempt-stale-mem' }, { kind: 'other', text: 'keep-attempt' }],
+      promptHash: 'old-hash',
+      delivery: { id: 'd2', promptHash: 'old-hash' },
+    },
+    pendingInferredCompaction: { compactionId: 'cmp-42', session: null, model: 'm1', size: 262_000, postUsage: 30_000 },
+  }
+  adapter.recordCompletedCompaction(live)
+  assert.equal(live.compactions, 1)
+  assert.equal(live.promptHash, undefined)
+  assert.equal(live.promptHashBefore, undefined)
+  assert.deepEqual(live.pendingContext.map(e => e.kind), ['other'])
+  assert.deepEqual(live.flushedContext.map(e => e.kind), ['other'])
+  assert.deepEqual(live.queue[0].flushedContext.map(e => e.kind), ['other'])
+  assert.equal(live.queue[0].promptHash, undefined)
+  assert.equal(live.queue[0].delivery.promptHash, undefined)
+  assert.deepEqual(live.pendingAttempt.flushedContext.map(e => e.kind), ['other'])
+  assert.equal(live.pendingAttempt.promptHash, undefined)
+  assert.equal(live.pendingAttempt.delivery.promptHash, undefined)
+
+  // Delayed explicit started+completed carrying the same compactionId as an already-inferred drop must not double count.
+  adapter.observe(live, { type: 'compaction', status: 'started', compactionId: 'cmp-42' })
+  adapter.observe(live, { type: 'compaction', status: 'completed', compactionId: 'cmp-42' })
+  assert.equal(live.compactions, 1, 'same-compactionId delayed started+completed must not double count')
+})
