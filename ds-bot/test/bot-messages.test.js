@@ -1249,6 +1249,200 @@ test('group duplicate revision merges honor pre-resolved cold fallback cwd in co
   assert.match(afterActiveInvite.at(-1).bodyPreview, /active external invite for issue #4396/)
 })
 
+test('queued group delegation stays visible to private duplicate admission while resolveFaultCwdsForBots is pending', async (t) => {
+  const teamDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-race-team-'))
+  const opsDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-race-ops-'))
+  const parentDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-race-parent-'))
+  const faultedDrive = join(parentDir, 'faulted-drive')
+  mkdirSync(faultedDrive, { recursive: true })
+  t.after(() => {
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(parentDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const seed = teamWithTwoGroups()
+  seed.bots.c = { id: 'c', name: 'Reviewer', model: 'deepseek/deepseek-chat', main: false, sessions: ['c'], current: 0 }
+  seed.rooms.r1.members = ['a', 'b', 'c']
+  seed.rooms.r1.sessions = { a: 'ga', b: 'gb', c: 'gc' }
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.bots.b.workDir = faultedDrive
+  seed.rooms.r1.workDir = opsDir
+
+  const { rt, agentOf, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.teamFolder = () => teamDir
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Writer has a workspace fault on its configured drive, then the drive unmounts so its
+  // cold private chat falls back to healthy teamDir (while Ops runs in healthy opsDir).
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'drive faulted' } } })
+  assert.ok(Object.hasOwn(rt.botOf('b').workspaceFaults ?? {}, `local-acp:local-devin-cli:${faultedDrive}`))
+  rmSync(faultedDrive, { recursive: true, force: true })
+
+  // Chief queues a cold group call to Writer in Ops for #4396.
+  const groupReceipt = await tool('delegate_work', { to: 'Writer', goal: 'Investigate issue #4396', deliver_to: 'me' }, 'ga')
+  assert.match(groupReceipt, /Called Writer in "Ops"\. Its result returns in the group\./)
+  const relayCall = agentOf('r1').calls.find(([kind, msg]) => kind === 'followup' && msg?.source?.role === 'post')
+  assert.ok(relayCall !== undefined, 'expected queued group call post on room session r1')
+  const queuedMsg = relayCall[1]
+
+  // Hold runRoundFrom's async resolveFaultCwdsForBots lookup open so we can race an
+  // overlapping private delegate_work from Reviewer while the post is dequeued.
+  const origResolveFaultCwd = rt.resolveFaultCwd
+  let gateArmed = true
+  let markEntered
+  const enteredLookup = new Promise((resolve) => { markEntered = resolve })
+  let releaseLookup
+  const holdLookup = new Promise((resolve) => { releaseLookup = resolve })
+  rt.resolveFaultCwd = async (...args) => {
+    if (gateArmed) {
+      gateArmed = false
+      markEntered()
+      await holdLookup
+    }
+    return origResolveFaultCwd(...args)
+  }
+  t.after(() => {
+    releaseLookup?.()
+    rt.resolveFaultCwd = origResolveFaultCwd
+  })
+
+  // Start the group round that dequeues Chief's queued call post.
+  emit('r1', 'user/message', { content: queuedMsg.content, source: queuedMsg.source })
+  const roundAbort = new AbortController()
+  const relayTool = rt.teamTools.find(d => d.name === 'group_relay')
+  const roundPromise = relayTool.execute({}, { agent: { id: 'r1' }, callId: 'c-4396-race', signal: roundAbort.signal })
+  t.after(async () => {
+    roundAbort.abort()
+    rt.stopRoomRound('r1')
+    await roundPromise.catch(() => {})
+  })
+
+  await enteredLookup
+
+  // While runRoundFrom awaits resolveFaultCwdsForBots, Reviewer privately delegates
+  // overlapping #4396 work to Writer. Duplicate admission must still see the dequeued
+  // group call and block Reviewer from stealing precedence.
+  await assert.rejects(
+    tool('delegate_work', { to: 'Writer', goal: 'Investigate issue #4396', deliver_to: 'me' }, 'c'),
+    /Not sent: Writer is already executing this exact task in the group/,
+    'overlapping private delegate_work must see the dequeued group call during resolveFaultCwdsForBots',
+  )
+  const privateWorks = rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).filter(w => w.roomId == null)
+  assert.equal(privateWorks.length, 0, 'overlapping private delegate_work must not open a competing private work')
+
+  // Release workspace lookup and verify Chief's group call opens its child work for Writer.
+  releaseLookup()
+  const deadline = Date.now() + 2000
+  while (Date.now() < deadline && rt.coordDb.listWorks({ botId: 'b', kind: 'room_work', roomId: 'r1', activeOnly: true }).length === 0) {
+    await delay(10)
+  }
+  const groupWorks = rt.coordDb.listWorks({ botId: 'b', kind: 'room_work', roomId: 'r1', activeOnly: true })
+  assert.equal(groupWorks.length, 1, 'Chief group call must open Writer child work once workspace lookup completes')
+  assert.ok(agentOf('gb').calls.length >= 1, 'Writer group session must be woken for Chief group call')
+})
+
+test('aborting runRoundFrom during resolveFaultCwdsForBots clears dequeued lane and pending child relay', async (t) => {
+  const teamDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-abort-team-'))
+  const opsDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-abort-ops-'))
+  const parentDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-abort-parent-'))
+  const faultedDrive = join(parentDir, 'faulted-drive')
+  mkdirSync(faultedDrive, { recursive: true })
+  t.after(() => {
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(parentDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const seed = teamWithTwoGroups()
+  seed.bots.c = { id: 'c', name: 'Reviewer', model: 'deepseek/deepseek-chat', main: false, sessions: ['c'], current: 0 }
+  seed.rooms.r1.members = ['a', 'b', 'c']
+  seed.rooms.r1.sessions = { a: 'ga', b: 'gb', c: 'gc' }
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.bots.b.workDir = faultedDrive
+  seed.rooms.r1.workDir = opsDir
+
+  const { rt, agentOf, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.teamFolder = () => teamDir
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'drive faulted' } } })
+  rmSync(faultedDrive, { recursive: true, force: true })
+
+  // Chief queues a cold group call to Writer in Ops with an explicit parent work so
+  // notePendingChildRelay tracks the queued relay.
+  const parentWork = rt.coordDb.createWork({
+    workId: 'w-parent-abort-4396',
+    botId: 'a',
+    kind: 'room_work',
+    roomId: 'r1',
+    originKind: 'group',
+    logicalAddress: 'room:r1:a',
+    status: 'waiting',
+    title: 'Chief parent task',
+  }).work
+  const posted = await rt.postToRoom(rt.roomOf('r1'), rt.botOf('a'), '@Writer investigate issue #4396', {
+    progress: true,
+    explicitDelegate: true,
+    parentWorkId: parentWork.workId,
+    route: { kind: 'request', to: ['b'], expectsResult: true },
+  })
+  assert.notEqual(posted?.duplicate, true)
+  assert.equal(rt.hasPendingRoomChildWork(parentWork.workId), true, 'queued cold call must register pending child relay')
+  const relayCall = agentOf('r1').calls.find(([kind, msg]) => kind === 'followup' && msg?.source?.role === 'post')
+  assert.ok(relayCall !== undefined)
+  const queuedMsg = relayCall[1]
+
+  const origResolveFaultCwd = rt.resolveFaultCwd
+  let gateArmed = true
+  let markEntered
+  const enteredLookup = new Promise((resolve) => { markEntered = resolve })
+  let releaseLookup
+  const holdLookup = new Promise((resolve) => { releaseLookup = resolve })
+  rt.resolveFaultCwd = async (...args) => {
+    if (gateArmed) {
+      gateArmed = false
+      markEntered()
+      await holdLookup
+    }
+    return origResolveFaultCwd(...args)
+  }
+  t.after(() => {
+    releaseLookup?.()
+    rt.resolveFaultCwd = origResolveFaultCwd
+  })
+
+  emit('r1', 'user/message', { content: queuedMsg.content, source: queuedMsg.source })
+  const roundAbort = new AbortController()
+  const relayTool = rt.teamTools.find(d => d.name === 'group_relay')
+  await relayTool.execute({}, { agent: { id: 'r1' }, callId: 'c-4396-abort', signal: roundAbort.signal })
+
+  await enteredLookup
+  // Abort the round while resolveFaultCwdsForBots is pending, then release the lookup.
+  roundAbort.abort()
+  rt.stopRoomRound('r1')
+  releaseLookup()
+  const deadline = Date.now() + 2000
+  while (Date.now() < deadline && rt.roomProgress.has('c-4396-abort')) {
+    await delay(10)
+  }
+  assert.equal(rt.roomProgress.has('c-4396-abort'), false, 'aborted round should finish unwinding')
+
+  // Dequeued lane entry and pending child relay must both be cleaned up on abort.
+  assert.equal(rt.hasPendingRoomChildWork(parentWork.workId), false, 'aborted round must clear pending child relay on parent work')
+  assert.deepEqual(rt.scanGroupInvites('b'), [], 'aborted round must not leak dequeued post in scanGroupInvites')
+  const next = await tool('delegate_work', { to: 'Writer', goal: 'Investigate issue #4396', deliver_to: 'me' }, 'c')
+  assert.match(next, /^Delegated work/, 'subsequent private delegate_work must succeed after aborted workspace lookup')
+})
+
 test('Claude cross-conversation LOCAL_AGENT_MISSING recovery advances shared route launchSeq via ClaudeEngine.onLaunch', async (t) => {
   const opsDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-ops-'))
   const teamDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-team-'))
