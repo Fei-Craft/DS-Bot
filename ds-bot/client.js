@@ -33838,18 +33838,18 @@ function ownerOfSession(roster, sessionId) {
 }
 function partSwitchPauses(roster, sessionId) {
   const found = ownerOfSession(roster, sessionId);
-  const room2 = found?.members !== void 0 ? found : void 0;
   const pauses = [];
   const add = (entry, partId) => {
     const failure = entry.failures?.[partId];
     if (failure?.code === "TURN_PAUSED_PART_SWITCH") pauses.push({ owner: entry, partId, failure });
   };
-  if (room2 === void 0) {
-    if (found !== void 0) add(found, sessionId === found.id ? found.sessionId ?? found.id : sessionId);
+  if (!found?.members) {
+    if (found) add(found, sessionId === found.id ? found.sessionId ?? found.id : sessionId);
   } else {
-    room2.members?.forEach((id) => {
+    found.members.forEach((id) => {
       const member = roster.byId?.[id];
-      if (member !== void 0) room2.parts?.forEach((partId) => add(member, partId));
+      const sessions3 = found.memberSessions;
+      if (member) (sessions3 ? [sessions3[id]] : new Set(found.parts)).forEach((partId) => partId && add(member, partId));
     });
   }
   return pauses;

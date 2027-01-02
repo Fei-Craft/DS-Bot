@@ -1952,3 +1952,20 @@ test('TriggerCell hides internal code-mode soft reminders while keeping backgrou
   assert.ok(!emptied(scriptNotify), 'background script notify trigger must remain visible')
   assert.match(text(scriptNotify), /\[Script notify \(rc-bg-1\)\]/, 'script notify summary stays visible')
 })
+
+test('#3259 R8: room part pauses use active member sessions and deduplicate legacy parts', () => {
+  const failure = { code: 'TURN_PAUSED_PART_SWITCH', message: 'paused', at: 1 }
+  const bot = { id: 'b', name: 'Writer', failures: { 'member-active': failure, 'member-stale': failure } }
+  const roster = {
+    byId: { b: bot },
+    roomsById: {
+      room: { id: 'room', sessionId: 'room-2', members: ['b'], memberSessions: { b: 'member-active' }, parts: ['member-active', 'member-stale', 'member-active'] },
+    },
+  }
+  assert.deepEqual(Array.from(partSwitchPauses(roster, 'room-2'), entry => entry.partId), ['member-active'])
+  const legacy = {
+    byId: { b: bot },
+    roomsById: { room: { id: 'room', members: ['b'], parts: ['member-active', 'member-active'] } },
+  }
+  assert.deepEqual(Array.from(partSwitchPauses(legacy, 'room'), entry => entry.partId), ['member-active'])
+})
