@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { after, before, test } from 'node:test'
-import { deviceIdFor, generateKeyPair, sealPushEnvelope } from '../../../link/src/index.ts'
+import { deviceIdFor, dshDeviceIdFor, generateKeyPair, sealPushEnvelope } from '../../../link/src/index.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let bgMod: typeof import('./background-task.ts')
@@ -21,12 +21,14 @@ interface BgMocks {
   statusTexts: string[]
   liveUpdates: any[]
   liveClears: number
+  cloudSession: { issuer: string; refreshToken: string } | null
   openImpl: () => Promise<any>
   callBotImpl: (client: any, endpoint: string, payload: any) => Promise<any>
   deliverImpl?: (notice: any, options: any) => Promise<boolean>
   statusTextImpl?: (text: string) => Promise<void>
   readPrefsImpl?: () => Promise<Record<string, string>>
   liveUpdateImpl?: (payload: any) => Promise<boolean>
+  resolveDshIdentityImpl?: (serverUrl: string, base: any) => Promise<any>
 }
 
 const mocks: BgMocks = {
@@ -39,6 +41,7 @@ const mocks: BgMocks = {
   statusTexts: [],
   liveUpdates: [],
   liveClears: 0,
+  cloudSession: null,
   openImpl: async () => ({
     onClose: () => () => {},
     onEvent: () => () => {},
@@ -55,6 +58,8 @@ before(async () => {
         || specifier === '../connection.ts'
         || specifier === '../store.ts'
         || specifier === '../ui/i18n.ts'
+        || specifier === './cloud-auth.ts'
+        || specifier === './dsh-auth.ts'
         || specifier === './notice-cursor-store.ts'
         || specifier === './notification-bridge.ts'
         || specifier === './notifications-native'
@@ -95,7 +100,32 @@ before(async () => {
               : ({ ...globalThis.__bgMocks.prefs })
             export const loadIdentity = async () => globalThis.__bgIdentity
             export const loadComputer = async () => globalThis.__bgComputer
-            export const listComputers = async () => ({ activeId: globalThis.__bgComputer.hostDeviceId, computers: [globalThis.__bgComputer] })
+            export const listComputers = async () => ({
+              activeId: globalThis.__bgActiveId ?? globalThis.__bgComputer.hostDeviceId,
+              computers: globalThis.__bgComputers ?? [globalThis.__bgComputer],
+            })
+          `,
+        }
+      }
+      if (url === 'mock:bg:./cloud-auth.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const loadCloudSession = async () => globalThis.__bgMocks.cloudSession
+          `,
+        }
+      }
+      if (url === 'mock:bg:./dsh-auth.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const resolveDshClientIdentity = async (serverUrl, base) => (
+              globalThis.__bgMocks.resolveDshIdentityImpl
+                ? globalThis.__bgMocks.resolveDshIdentityImpl(serverUrl, base)
+                : base
+            )
           `,
         }
       }
@@ -742,18 +772,152 @@ test('keepalive serializes overlapping settle timer and state poll Live Activity
   assert.equal(mocks.liveClears, 1)
 })
 
-test('keepalive exits immediately on ANDROID_RELAY_TLS_REQUIRED without looping to Reconnecting', async () => {
-  resetMocks()
-  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
-  mocks.savedCursor = { boot: 'boot-1', seq: 1 }
+test('keepalive exits immediately on ANDROID_RELAY_TLS_REQUIRED and terminal account auth errors without looping to Reconnecting', async () => {
+  // 1. Custom relay without a local cloud session stops immediately on terminal auth errors.
+  for (const authCode of ['ANDROID_RELAY_TLS_REQUIRED', 'ACCOUNT_AUTH_REQUIRED', 'ACCOUNT_AUTH_EXPIRED', 'ACCOUNT_AUTH_INVALID'] as const) {
+    resetMocks()
+    mocks.cloudSession = null
+    mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
+    mocks.savedCursor = { boot: 'boot-1', seq: 1 }
 
-  let openCount = 0
-  mocks.openImpl = async () => {
-    openCount += 1
-    throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+    let openCount = 0
+    mocks.openImpl = async () => {
+      openCount += 1
+      throw Object.assign(new Error(`Stop keepalive: ${authCode}`), { code: authCode })
+    }
+
+    await bgMod.runBackgroundTask({ kind: 'keepalive' })
+    assert.equal(openCount, 1, `keepalive must not retry ${authCode} when signed out`)
+    assert.ok(!mocks.statusTexts.includes('Reconnecting…'), `keepalive must not cycle notification to Reconnecting… on ${authCode}`)
   }
 
-  await bgMod.runBackgroundTask({ kind: 'keepalive' })
-  assert.equal(openCount, 1, 'keepalive must not retry ANDROID_RELAY_TLS_REQUIRED')
-  assert.ok(!mocks.statusTexts.includes('Reconnecting…'), 'keepalive must not cycle notification to Reconnecting…')
+  // 2. Signed-in custom relay user keeps retrying when transient token refresh failure (e.g. HTTP 503)
+  //    preserves the local cloud session and the relay returns ACCOUNT_AUTH_REQUIRED.
+  resetMocks()
+  mocks.cloudSession = { issuer: 'https://auth.dsbot.app', refreshToken: 'still-valid-refresh' }
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
+  mocks.savedCursor = { boot: 'boot-1', seq: 1 }
+  let customAttempts = 0
+  const origSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => (
+    origSetTimeout(fn, ms === 5_000 ? 5 : ms, ...rest)
+  )) as typeof setTimeout
+  try {
+    mocks.openImpl = async () => {
+      customAttempts += 1
+      if (customAttempts === 1) {
+        throw Object.assign(new Error('Relay requires sign-in'), { code: 'ACCOUNT_AUTH_REQUIRED' })
+      }
+      return {
+        onClose: () => () => {},
+        onEvent: () => () => {},
+        close: async () => {},
+      }
+    }
+    mocks.callBotImpl = async (_client, endpoint) => {
+      if (endpoint === 'hello') return { api: 1, boot: 'boot-1', seq: 1 }
+      bgMod.stopHeadlessKeepalive()
+      return { boot: 'boot-1', seq: 1, notices: [] }
+    }
+    await bgMod.runBackgroundTask({ kind: 'keepalive' })
+    assert.equal(customAttempts, 2, 'signed-in custom relay must retry ACCOUNT_AUTH_REQUIRED after transient refresh error')
+    assert.ok(mocks.statusTexts.includes('Reconnecting…'))
+  } finally {
+    globalThis.setTimeout = origSetTimeout
+    mocks.cloudSession = null
+  }
+
+  // 3. Official DSH Remote stops immediately on terminal auth errors even if an unrelated cloudSession exists.
+  const prevComputer = (globalThis as any).__bgComputer
+  ;(globalThis as any).__bgComputer = {
+    protocol: 'dsh-remote',
+    server: 'https://dsh.r2049.cn',
+    hostDeviceId: dshDeviceIdFor(hostKeys.publicKey),
+    hostKey: hostKeys.publicKey,
+    name: 'DSH Mac',
+  }
+  try {
+    for (const authCode of ['ACCOUNT_AUTH_REQUIRED', 'ACCOUNT_AUTH_EXPIRED', 'ACCOUNT_AUTH_INVALID', 'DEVICE_REVOKED'] as const) {
+      resetMocks()
+      mocks.cloudSession = { issuer: 'https://auth.dsbot.app', refreshToken: 'unrelated-cloud-session' }
+      mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
+      mocks.savedCursor = { boot: 'boot-1', seq: 1 }
+      let dshOpenCount = 0
+      mocks.openImpl = async () => {
+        dshOpenCount += 1
+        throw Object.assign(new Error(`Stop DSH keepalive: ${authCode}`), { code: authCode })
+      }
+      await bgMod.runBackgroundTask({ kind: 'keepalive' })
+      assert.equal(dshOpenCount, 1, `DSH keepalive must stop immediately on ${authCode}`)
+      assert.ok(!mocks.statusTexts.includes('Reconnecting…'))
+    }
+  } finally {
+    mocks.cloudSession = null
+    ;(globalThis as any).__bgComputer = prevComputer
+  }
+})
+
+test('background push wakeup and periodic sync support official DSH Remote HTTPS computers and rotated phone identities', async () => {
+  resetMocks()
+  const prevComputer = (globalThis as any).__bgComputer
+  const dshHostId = dshDeviceIdFor(hostKeys.publicKey)
+  const rotatedKeys = generateKeyPair()
+  const rotatedIdentity = { deviceId: dshDeviceIdFor(rotatedKeys.publicKey), ...rotatedKeys }
+  ;(globalThis as any).__bgComputer = {
+    protocol: 'dsh-remote',
+    server: 'https://dsh.r2049.cn',
+    hostDeviceId: dshHostId,
+    hostKey: hostKeys.publicKey,
+    name: 'DSH Mac',
+  }
+  mocks.resolveDshIdentityImpl = async () => rotatedIdentity
+  try {
+    // 1. UnifiedPush sealed with host X25519 key to rotated phone identity decrypts and routes under UUIDv8 hostDeviceId.
+    const envelope = sealPushEnvelope(hostKeys.privateKey, hostKeys.publicKey, rotatedIdentity.publicKey, {
+      hostName: 'DSH Mac',
+      boot: 'boot-dsh',
+      notice: { seq: 5, kind: 'done', botId: 'm1', name: 'Chief', text: 'DSH wakeup ok', time: Date.now() },
+    })
+    await bgMod.runBackgroundTask({ kind: 'push', rawPayload: JSON.stringify(envelope) })
+    assert.equal(mocks.delivered.length, 1)
+    assert.equal(mocks.delivered[0].options.hostId, dshHostId)
+    assert.equal(mocks.delivered[0].notice.text, 'DSH wakeup ok')
+
+    // 2. Periodic sync dials DSH Remote HTTPS computer instead of skipping it.
+    let synced = false
+    mocks.openImpl = async () => {
+      synced = true
+      return { onClose: () => () => {}, onEvent: () => () => {}, close: async () => {} }
+    }
+    mocks.callBotImpl = async (_client, endpoint) => (
+      endpoint === 'hello' ? { api: 1, boot: 'boot-dsh', seq: 5 } : { boot: 'boot-dsh', seq: 5, notices: [] }
+    )
+    await bgMod.runBackgroundTask({ kind: 'sync' })
+    assert.equal(synced, true)
+
+    // 3. When the same host keypair is saved under BOTH an earlier direct/custom-relay entry
+    //    and a DSH Remote entry with a rotated phone identity, UnifiedPush falls through the
+    //    earlier non-DSH entry and decrypts + routes cleanly to the DSH Remote hostDeviceId.
+    mocks.delivered = []
+    ;(globalThis as any).__bgActiveId = prevComputer.hostDeviceId
+    ;(globalThis as any).__bgComputers = [
+      {
+        protocol: 'custom-relay',
+        server: 'wss://custom.example.test/v1/link',
+        hostDeviceId: prevComputer.hostDeviceId,
+        hostKey: hostKeys.publicKey,
+        name: 'Custom Mac',
+      },
+      (globalThis as any).__bgComputer,
+    ]
+    await bgMod.runBackgroundTask({ kind: 'push', rawPayload: JSON.stringify(envelope) })
+    assert.equal(mocks.delivered.length, 1)
+    assert.equal(mocks.delivered[0].options.hostId, dshHostId)
+    assert.equal(mocks.delivered[0].notice.text, 'DSH wakeup ok')
+  } finally {
+    delete (globalThis as any).__bgComputers
+    delete (globalThis as any).__bgActiveId
+    delete mocks.resolveDshIdentityImpl
+    ;(globalThis as any).__bgComputer = prevComputer
+  }
 })
