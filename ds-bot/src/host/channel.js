@@ -26,6 +26,7 @@ import { announcementRoutes } from './announcements.js'
 import { mcpCallsRoutes } from './mcp-calls.js'
 import { isHiddenPeerTurnFor } from './steer.js'
 import { sideAppRoutes } from './side-app.js'
+import { gitRoutes } from './git.js'
 import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
@@ -1059,6 +1060,7 @@ export function install(rt) {
     },
   })
   registerChannelRoutes('side-app', sideAppRoutes(rt))
+  registerChannelRoutes('git', gitRoutes(rt))
   registerChannelRoutes('cloud-auth', cloudAuthRoutes(rt))
   registerChannelRoutes('staged-uploads', {
     'stage-upload-start': { handler: async ({ body, meta }) => unwrapStagedResult(await stagedUploads.start(body, meta)) },
