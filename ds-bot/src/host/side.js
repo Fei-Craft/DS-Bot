@@ -174,6 +174,52 @@ export function install(rt) {
     return view
   }
 
+  const cloneEntry = (entry) => ({
+    id: entry?.id,
+    question: typeof entry?.question === 'string' ? entry.question : '',
+    answer: typeof entry?.answer === 'string' ? entry.answer : '',
+    status: typeof entry?.status === 'string' ? entry.status : 'done',
+    ...(entry?.error !== undefined ? { error: entry.error } : {}),
+    ...(entry?.createdAt !== undefined ? { createdAt: entry.createdAt } : {}),
+    ...(entry?.finishedAt !== undefined ? { finishedAt: entry.finishedAt } : {}),
+    ...(entry?.finish !== undefined ? { finish: entry.finish } : {}),
+  })
+
+  const cloneChat = (chat) => ({
+    id: chat?.id,
+    botId: chat?.botId,
+    createdAt: chat?.createdAt,
+    updatedAt: chat?.updatedAt,
+    entries: (Array.isArray(chat?.entries) ? chat.entries : [])
+      .filter(entry => entry !== null && typeof entry === 'object' && !Array.isArray(entry))
+      .map(cloneEntry),
+  })
+
+  const sideOrder = (a, b) => (b?.updatedAt ?? b?.createdAt ?? 0) - (a?.updatedAt ?? a?.createdAt ?? 0)
+    || (b?.createdAt ?? 0) - (a?.createdAt ?? 0)
+    || String(a?.id ?? '').localeCompare(String(b?.id ?? ''))
+
+  const liveBot = botId => typeof botId === 'string' && botId !== '' && !dropped.has(botId) && rt.botOf(botId) !== undefined
+
+  // Read-only snapshots for a Bot's own side chats. Returns cloned objects so
+  // callers never mutate live side-chat state and never read across Bots.
+  async function listSideChats(botId) {
+    if (!liveBot(botId)) return []
+    const list = await readBot(botId)
+    if (!liveBot(botId)) return []
+    return [...list].sort(sideOrder).map(cloneChat)
+  }
+
+  async function getSideChat(botId, chatId) {
+    if (!liveBot(botId)) return undefined
+    const target = typeof chatId === 'string' ? chatId.trim() : ''
+    if (target === '') return undefined
+    const list = await readBot(botId)
+    if (!liveBot(botId)) return undefined
+    const found = list.find(chat => chat?.id === target)
+    return found === undefined ? undefined : cloneChat(found)
+  }
+
   const abandoned = botId => disposing || dropped.has(botId) || rt.botOf(botId) === undefined
   const stopError = (botId) => new Error(disposing && !dropped.has(botId) && rt.botOf(botId) !== undefined ? 'DS Bot is stopping.' : 'Unknown Bot')
 
@@ -397,5 +443,5 @@ export function install(rt) {
 
   const sideJoin = id => flights.get(id)?.done ?? Promise.resolve()
 
-  Object.assign(rt, { sideNew, sideAsk, sideCancel, sideClose, sideJoin, sideDispose, sideView })
+  Object.assign(rt, { sideNew, sideAsk, sideCancel, sideClose, sideJoin, sideDispose, sideView, listSideChats, getSideChat })
 }
