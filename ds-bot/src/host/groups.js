@@ -41,7 +41,7 @@ import { goalSkillPath } from './goal-skills.js'
 import { boundedDispatchStage, positiveTimeoutMs } from './dispatch-stage.js'
 import { warnPersistenceError } from './errors.js'
 import { searchGroupBook } from './group-search.js'
-import { checkGroupPostRoute, extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
+import { checkGroupPostRoute, extractClaimKeys, hasWorkspaceFault, mergeDuplicateRevision, normalizeGoalKey, resolveFaultCwdsForBots, stripLeadingMentions } from './handoffs.js'
 import { parseBook } from './ledger.js'
 import {
   addressedMembers,
@@ -6075,7 +6075,7 @@ export function install(rt) {
     return false
   }
 
-  const openRoomCall = (room, callerBotId, callees, { parentWorkId, callerExchangeId, follows, returnAddress, goalText, dedupExcludeExchangeId } = {}) => {
+  const openRoomCall = (room, callerBotId, callees, { parentWorkId, callerExchangeId, follows, returnAddress, goalText, dedupExcludeExchangeId, resolvedCwds } = {}) => {
     const handle = writableDb()
     if (handle === null || !callerBotId || callees.length === 0) return undefined
     const callerBot = rt.botOf(callerBotId)
@@ -6154,6 +6154,7 @@ export function install(rt) {
             senderAddress: `room:${room.id}:${callerBotId}`,
             senderBotId: callerBotId,
             senderName: callerBot?.name ?? 'teammate',
+            resolvedCwds,
             extraPayload: { imOrigin: mergeOrigin ?? null },
           })
           dup.merged = merge.merged === true
@@ -6275,6 +6276,7 @@ export function install(rt) {
           senderAddress: `room:${room.id}:${callerBotId}`,
           senderBotId: callerBotId,
           senderName: callerBot?.name ?? 'teammate',
+          resolvedCwds,
           extraPayload: { imOrigin: mergeOrigin ?? null },
         })
         dup.merged = merge.merged === true
@@ -6306,7 +6308,7 @@ export function install(rt) {
   // never into a paused work, never across caller/room boundaries, nothing merged for a
   // duplicate inside the same room where the post already stands in the room log).
   const dedupeInviteSpeakers = (room, callerBotId, speakers, goalText, opts = {}) => {
-    const { priorDuplicates, excludeExchangeId, fullText, files, postOrigin } = opts
+    const { priorDuplicates, excludeExchangeId, fullText, files, postOrigin, resolvedCwds } = opts
     const hasPostOrigin = Object.hasOwn(opts, 'postOrigin')
     // A post already deduped at admission (a queued cold-round post) never scans or merges
     // again: the admission-time outcome is the single point of decision, so the input is
@@ -6363,6 +6365,7 @@ export function install(rt) {
           senderAddress: `room:${room.id}:${callerBotId}`,
           senderBotId: callerBotId,
           senderName: callerBot?.name ?? 'teammate',
+          resolvedCwds,
           extraPayload: {
             imOrigin: mergeOrigin ?? null,
             ...(Array.isArray(files) && files.length > 0 ? { files } : {}),
@@ -9179,6 +9182,7 @@ export function install(rt) {
     via,
     trust,
     ledgerDispatchSeq,
+    resolvedCwds,
   } = {}) {
     if (Number.isInteger(ledgerDispatchSeq)) {
       const book = bookOf(round.roomId)
@@ -9208,7 +9212,7 @@ export function install(rt) {
     let childWorkByBot = existingChildren
     let duplicates = []
     if (by !== undefined && !resultOnly && resumeWorkId === undefined && childWorkByBot === undefined && room !== undefined) {
-      const opened = openRoomCall(room, by, callees, { parentWorkId, callerExchangeId, follows, returnAddress, goalText, dedupExcludeExchangeId })
+      const opened = openRoomCall(room, by, callees, { parentWorkId, callerExchangeId, follows, returnAddress, goalText, dedupExcludeExchangeId, resolvedCwds })
       if (opened?.cycle === true) {
         return { cycle: true, target: opened.target }
       }
@@ -10356,7 +10360,7 @@ export function install(rt) {
   const openingCall = (room, opener) => resolveOpeningCall(rt, room, opener)
   const openingSpeakers = (room, opener) => openingCall(room, opener).speakers
 
-  function callPost(room, round, sender, text, extra) {
+  function callPost(room, round, sender, text, extra, { resolvedCwds } = {}) {
     if (round === undefined || round.closed || round.abort?.signal.aborted) {
       rt.warn?.('ds-bot: group %s callPost skipped for closed/aborted round (kind=%s)', room?.id, extra?.route?.kind ?? 'none')
       return 'closed'
@@ -10431,6 +10435,7 @@ export function install(rt) {
         goalText: text,
         activitySeq: extra.logged,
         dedupExcludeExchangeId: extra.exchangeId,
+        ...(resolvedCwds === undefined ? {} : { resolvedCwds }),
         ...(postTrust ? { trust: postTrust } : {}),
       })
       // The relay resolved — after `callIn`'s transaction committed any real children, so
@@ -10456,7 +10461,7 @@ export function install(rt) {
     // single outcome instead of scanning and merging again.
     const deduped = admissionDuplicateIds !== undefined
       ? { speakers, duplicates: [] }
-      : dedupeInviteSpeakers(room, sender.id, speakers, text, { excludeExchangeId: extra.exchangeId, fullText: extra.fullText, files: extra.files })
+      : dedupeInviteSpeakers(room, sender.id, speakers, text, { excludeExchangeId: extra.exchangeId, fullText: extra.fullText, files: extra.files, resolvedCwds })
     const admittedSpeakers = deduped.speakers
     if (admittedSpeakers.length === 0) {
       return deduped.duplicates.length > 0 ? 'duplicate' : true
@@ -11499,6 +11504,14 @@ export function install(rt) {
             })
           }
         } else if (kind === 'call' && poster !== undefined) {
+          let mergeResolvedCwds
+          if (speakers.some(peer => hasWorkspaceFault(rt, peer))) {
+            mergeResolvedCwds = await resolveFaultCwdsForBots(rt, speakers)
+            if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+              for (const slot of round.slots) finishExternalInvites(room.id, slot, 'stopped')
+              return
+            }
+          }
           const callParentId = post.parentWorkId ?? post.parentBatchKey
           const callResult = callIn(round, speakers, postNote ?? `${poster.name} delegated a task to you`, poster.id, {
             ordered,
@@ -11509,6 +11522,7 @@ export function install(rt) {
             goalText: post.text,
             activitySeq: afterSeq - 1,
             dedupExcludeExchangeId: post.exchangeId,
+            ...(mergeResolvedCwds === undefined ? {} : { resolvedCwds: mergeResolvedCwds }),
             ...(postTrust ? { trust: postTrust } : {}),
           })
           if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, post.exchangeId)
@@ -11522,7 +11536,15 @@ export function install(rt) {
           // A Bot-authored invite inside a round: dedupe before anyone is woken, exactly as
           // `callPost` does — a post that queued for a cold round carries its admission-time
           // outcome (`dedupAdmitted`), so its speakers are already final and nothing merges twice.
-          const deduped = dedupeInviteSpeakers(room, poster.id, speakers, post.text ?? '', { excludeExchangeId: post.exchangeId, fullText: post.fullText, files: post.files })
+          let mergeResolvedCwds
+          if (speakers.some(peer => hasWorkspaceFault(rt, peer))) {
+            mergeResolvedCwds = await resolveFaultCwdsForBots(rt, speakers)
+            if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+              for (const slot of round.slots) finishExternalInvites(room.id, slot, 'stopped')
+              return
+            }
+          }
+          const deduped = dedupeInviteSpeakers(room, poster.id, speakers, post.text ?? '', { excludeExchangeId: post.exchangeId, fullText: post.fullText, files: post.files, resolvedCwds: mergeResolvedCwds })
           // The speakers this invite arms execute the post's task with no work row of their
           // own: register the invite's input (text + poster) so private-DM admission dedup
           // sees the execution while it runs — Bot-authored cold-round posts dequeue exactly
@@ -12306,7 +12328,9 @@ export function install(rt) {
     const presented = presentedFiles(postExtra.presented)
     if (presented.length > 0) postExtra.presented = presented
     else delete postExtra.presented
-    postExtra.route = await checkGroupPostRoute(rt, room, { ...postExtra, botId: sender.id, text })
+    const resolvedCwds = new Map()
+    postExtra.route = await checkGroupPostRoute(rt, room, { ...postExtra, botId: sender.id, text }, { resolvedCwds })
+    const mergeResolvedCwds = resolvedCwds.size > 0 ? resolvedCwds : undefined
 
     const postOrigin = imOrigin ?? callerOrigin
     const noticeOnly = postExtra.resumed === true || (postExtra.stopped === true && !postExtra.askedBy) || (postExtra.failed !== undefined && !postExtra.askedBy)
@@ -12416,7 +12440,7 @@ export function install(rt) {
             return externalInviteReply ? { seq: record.seq } : undefined
           }
         }
-        callOutcome = callPost(room, running, sender, text, typeof loggedSeq === 'number' ? { ...postExtra, logged: loggedSeq } : postExtra)
+        callOutcome = callPost(room, running, sender, text, typeof loggedSeq === 'number' ? { ...postExtra, logged: loggedSeq } : postExtra, { resolvedCwds: mergeResolvedCwds })
         if (callOutcome === 'closed' && !isVisibleRoute(postExtra.route)) {
           const aborted = running.abort?.signal.aborted === true || runningRound(room.id)?.abort?.signal.aborted === true
           if (aborted) {
@@ -12556,7 +12580,7 @@ export function install(rt) {
         const coldMergeOrigin = (originUpdate.tainted || taintedIm || postExtra.proactiveOrigin === true)
           ? { mixed: true }
           : postOrigin
-        const deduped = dedupeInviteSpeakers(room, sender.id, opening.speakers, text, { excludeExchangeId: exchangeId, fullText: postExtra.fullText, files, postOrigin: coldMergeOrigin })
+        const deduped = dedupeInviteSpeakers(room, sender.id, opening.speakers, text, { excludeExchangeId: exchangeId, fullText: postExtra.fullText, files, postOrigin: coldMergeOrigin, resolvedCwds: mergeResolvedCwds })
         if (deduped.duplicates.length > 0) {
           postExtra.dedupAdmitted = true
           postExtra.dedupDuplicateIds = deduped.duplicates.map(item => item.peer?.id).filter(Boolean)

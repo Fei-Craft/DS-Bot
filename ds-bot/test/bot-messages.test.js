@@ -1154,6 +1154,101 @@ test('workspace fault recorded directly in fallback folder blocks a cold group w
   assert.doesNotMatch(await tool('list_bots', { bot: 'Writer' }, 'a'), /faulted in group "Planning"/)
 })
 
+test('group duplicate revision merges honor pre-resolved cold fallback cwd in cold and active rounds', async (t) => {
+  const teamDir = mkdtempSync(join(tmpdir(), 'dsb-dup-merge-team-'))
+  const opsDir = mkdtempSync(join(tmpdir(), 'dsb-dup-merge-ops-'))
+  const parentDir = mkdtempSync(join(tmpdir(), 'dsb-dup-merge-parent-'))
+  const faultedDrive = join(parentDir, 'faulted-drive')
+  mkdirSync(faultedDrive, { recursive: true })
+  t.after(() => {
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(parentDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const seed = teamWithTwoGroups()
+  seed.bots.c = { id: 'c', name: 'Reviewer', model: 'deepseek/deepseek-chat', main: false, sessions: ['c'], current: 0 }
+  seed.rooms.r1.members = ['a', 'b', 'c']
+  seed.rooms.r1.sessions = { a: 'ga', b: 'gb', c: 'gc' }
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.bots.b.workDir = faultedDrive
+  seed.rooms.r1.workDir = opsDir
+
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.teamFolder = () => teamDir
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // 1. Writer starts a private assignment for #4396, then its configured drive faults and unmounts.
+  const delegated = await tool('delegate_work', { to: 'Writer', goal: 'Investigate issue #4396', deliver_to: 'me' }, 'a')
+  assert.match(delegated, /^Delegated work/)
+  const activeWork = rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).find(w => w.roomId == null)
+  assert.ok(activeWork !== undefined, 'expected an active private work for Writer')
+
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'drive faulted' } } })
+  assert.ok(Object.hasOwn(rt.botOf('b').workspaceFaults ?? {}, `local-acp:local-devin-cli:${faultedDrive}`))
+
+  // Unmount the faulted drive so Writer's cold private chat falls back to healthy teamDir.
+  rmSync(faultedDrive, { recursive: true, force: true })
+  assert.equal(await rt.resolveFaultCwd(rt.botOf('b'), 'b', undefined), teamDir)
+
+  // 2. Cold-round duplicate post in healthy Ops must accept AND merge the revision into Writer's private work.
+  const beforeCold = rt.coordDb.listInbox(activeWork.workId, { limit: 50 }).filter(m => m.kind === 'revise').length
+  const coldPosted = await tool('post_to_group', {
+    group: 'Ops',
+    message: '@Writer extra context for issue #4396',
+    intent: 'request',
+    report_back: false,
+  }, 'a')
+  assert.match(coldPosted, /^Posted in "Ops"/)
+  const afterCold = rt.coordDb.listInbox(activeWork.workId, { limit: 50 }).filter(m => m.kind === 'revise')
+  assert.equal(afterCold.length, beforeCold + 1, 'cold-round dedupeInviteSpeakers must merge revision using pre-resolved fallback cwd')
+  assert.match(afterCold.at(-1).bodyPreview, /extra context for issue #4396/)
+
+  // 3. Active-round callPost -> openRoomCall (all-duplicate AND mixed fan-out) must also merge revisions.
+  const liveRound = {
+    roomId: 'r1',
+    slots: [],
+    nudge: () => {},
+    closed: false,
+    abort: new AbortController(),
+    passed: [],
+    failed: [],
+    started: [],
+  }
+  rt.roomProgress.set('live-r1-dup-merge', liveRound)
+  t.after(() => rt.roomProgress.delete('live-r1-dup-merge'))
+
+  const room = rt.roomOf('r1')
+  const chief = rt.botOf('a')
+  const allDupRes = await rt.postToRoom(room, chief, '@Writer active all-dup revision for issue #4396', {
+    route: { kind: 'call', to: ['b'], expectsResult: true },
+  })
+  assert.equal(allDupRes?.duplicate, true, 'all-duplicate active-round call should resolve as duplicate')
+  const afterAllDup = rt.coordDb.listInbox(activeWork.workId, { limit: 50 }).filter(m => m.kind === 'revise')
+  assert.equal(afterAllDup.length, afterCold.length + 1, 'active-round all-duplicate openRoomCall must merge revision using pre-resolved fallback cwd')
+  assert.match(afterAllDup.at(-1).bodyPreview, /active all-dup revision for issue #4396/)
+
+  await rt.postToRoom(room, chief, '@Writer @Reviewer active mixed fan-out for issue #4396', {
+    route: { kind: 'call', to: ['b', 'c'], expectsResult: true },
+  })
+  const afterMixed = rt.coordDb.listInbox(activeWork.workId, { limit: 50 }).filter(m => m.kind === 'revise')
+  assert.equal(afterMixed.length, afterAllDup.length + 1, 'active-round mixed fan-out openRoomCall must merge revision using pre-resolved fallback cwd')
+  assert.match(afterMixed.at(-1).bodyPreview, /active mixed fan-out for issue #4396/)
+
+  const activeInviteRes = await rt.postToRoom(room, chief, '@Writer active external invite for issue #4396', {
+    route: { kind: 'call', to: ['b'], expectsResult: true },
+    externalPost: true,
+  })
+  assert.equal(activeInviteRes?.duplicate, true, 'active-round duplicate external invite should resolve as duplicate')
+  const afterActiveInvite = rt.coordDb.listInbox(activeWork.workId, { limit: 50 }).filter(m => m.kind === 'revise')
+  assert.equal(afterActiveInvite.length, afterMixed.length + 1, 'active-round dedupeInviteSpeakers must merge revision using pre-resolved fallback cwd')
+  assert.match(afterActiveInvite.at(-1).bodyPreview, /active external invite for issue #4396/)
+})
+
 test('Claude cross-conversation LOCAL_AGENT_MISSING recovery advances shared route launchSeq via ClaudeEngine.onLaunch', async (t) => {
   const opsDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-ops-'))
   const teamDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-team-'))

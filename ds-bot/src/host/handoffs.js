@@ -75,21 +75,35 @@ export function botFaulted(rt, bot, roomId, logicalAddress, options) {
   return blocked.sessionId === sessionId
 }
 
-export async function botFaultedAsync(rt, bot, roomId, logicalAddress) {
+export function hasWorkspaceFault(rt, bot) {
   if (bot === undefined) return false
+  const wsMap = bot.workspaceFaults
+  if (wsMap != null && typeof wsMap === 'object' && Object.keys(wsMap).some(isWorkspaceFaultScope)) return true
+  return isWorkspaceFaultScope(rt.blockedFaultScope?.(bot))
+}
+
+export async function botFaultedAsync(rt, bot, roomId, logicalAddress, options) {
+  if (bot === undefined) return false
+  const resolvedCwds = options?.resolvedCwds
+  if (!hasWorkspaceFault(rt, bot) || typeof rt.resolveFaultCwd !== 'function') {
+    return botFaulted(rt, bot, roomId, logicalAddress, resolvedCwds === undefined ? undefined : { resolvedCwds })
+  }
   const chat = currentSession(bot)
   const sessionId = roomId === undefined ? (rt.resolveLogicalSession?.(logicalAddress) ?? chat) : undefined
   const targetSessionId = roomId === undefined ? sessionId : rt.roomOf?.(roomId)?.sessions?.[bot.id]
-  const cwd = await rt.resolveFaultCwd?.(bot, targetSessionId, roomId)
+  let cwd = lookupResolvedCwd(options, bot, targetSessionId, roomId)
+  if (cwd === undefined) {
+    cwd = await rt.resolveFaultCwd(bot, targetSessionId, roomId)
+    if (typeof cwd === 'string' && cwd !== '' && resolvedCwds instanceof Map) {
+      resolvedCwds.set(faultCwdKey(bot.id, targetSessionId, roomId), cwd)
+    }
+  }
   return botFaulted(rt, bot, roomId, logicalAddress, cwd === undefined ? undefined : { cwd })
 }
 
 export async function resolveBotFaultCwds(rt, bot, rooms = Object.values(rt.state?.rooms ?? {})) {
   if (bot === undefined || typeof rt.resolveFaultCwd !== 'function') return undefined
-  const wsMap = bot.workspaceFaults
-  const hasWs = (wsMap != null && typeof wsMap === 'object' && Object.keys(wsMap).some(isWorkspaceFaultScope))
-    || isWorkspaceFaultScope(rt.blockedFaultScope?.(bot))
-  if (!hasWs) return undefined
+  if (!hasWorkspaceFault(rt, bot)) return undefined
   const entries = []
   const chat = currentSession(bot)
   entries.push([chat, undefined])
@@ -110,7 +124,20 @@ export async function resolveBotFaultCwds(rt, bot, rooms = Object.values(rt.stat
   return resolved
 }
 
-export async function checkGroupPostRoute(rt, room, opener) {
+export async function resolveFaultCwdsForBots(rt, bots, rooms = Object.values(rt.state?.rooms ?? {})) {
+  if (!Array.isArray(bots) || bots.length === 0 || typeof rt.resolveFaultCwd !== 'function') return undefined
+  const faulted = bots.filter(bot => hasWorkspaceFault(rt, bot))
+  if (faulted.length === 0) return undefined
+  const merged = new Map()
+  await Promise.all(faulted.map(async (bot) => {
+    const resolved = await resolveBotFaultCwds(rt, bot, rooms)
+    if (resolved === undefined) return
+    for (const [key, cwd] of resolved) merged.set(key, cwd)
+  }))
+  return merged.size > 0 ? merged : undefined
+}
+
+export async function checkGroupPostRoute(rt, room, opener, options) {
   let route = opener.route
   if (!route && (opener.done || opener.stopped || opener.failed || opener.resumed)) {
     route = opener.askedBy && !opener.quiet ? roomResult(opener.askedBy, opener.parentWorkId) : roomVisible()
@@ -122,6 +149,7 @@ export async function checkGroupPostRoute(rt, room, opener) {
       : roomVisible()
   }
   if (isCallRoute(route)) {
+    const resolvedCwds = options?.resolvedCwds
     const db = typeof rt.existingCoordDb === 'function'
       ? rt.existingCoordDb()
       : (rt.coordDb != null && !rt.coordDb.isClosed?.() ? rt.coordDb : null)
@@ -135,8 +163,11 @@ export async function checkGroupPostRoute(rt, room, opener) {
       && typeof opener.botId === 'string' && opener.botId !== ''
       && typeof rt.scanDuplicateAdmission === 'function'
       && (goalKey !== undefined || claimKeys.length > 0)
+    const checkOpts = resolvedCwds === undefined ? undefined : { resolvedCwds }
     for (const target of resolveOpeningCall(rt, room, { ...opener, route }).speakers) {
-      await assertBotCanReceiveAsync(rt, target, room.id)
+      const needsAsyncCwd = hasWorkspaceFault(rt, target) && typeof rt.resolveFaultCwd === 'function'
+      if (needsAsyncCwd) await assertBotCanReceiveAsync(rt, target, room.id, undefined, checkOpts)
+      else assertBotCanReceive(rt, target, room.id)
       // When a group request duplicates active work outside this group (such as a private chat
       // or background task), duplicate admission merges it into that work instead of running in
       // the group; validate that destination before posting or writing any revisions.
@@ -156,7 +187,9 @@ export async function checkGroupPostRoute(rt, room, opener) {
           && !REVISE_HELD_STATUSES.has(existing.status)
           && reviseAuthorized(db, existing, { callerBotId: opener.botId, roomId: room.id })) {
           const destRoomId = existing.roomId ?? undefined
-          await assertBotCanReceiveAsync(rt, target, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined)
+          const destAddr = destRoomId === undefined ? existing.logicalAddress : undefined
+          if (needsAsyncCwd) await assertBotCanReceiveAsync(rt, target, destRoomId, destAddr, checkOpts)
+          else assertBotCanReceive(rt, target, destRoomId, destAddr)
         }
       }
     }
@@ -171,8 +204,8 @@ export function assertBotCanReceive(rt, bot, roomId, logicalAddress, options) {
   throw error
 }
 
-export async function assertBotCanReceiveAsync(rt, bot, roomId, logicalAddress) {
-  if (!(await botFaultedAsync(rt, bot, roomId, logicalAddress))) return
+export async function assertBotCanReceiveAsync(rt, bot, roomId, logicalAddress, options) {
+  if (!(await botFaultedAsync(rt, bot, roomId, logicalAddress, options))) return
   const error = new Error(`Not sent: ${bot.name} is faulted and cannot receive messages from other Bots. Ask the user to repair it before retrying.`)
   error.requestOutcome = 'unsent'
   throw error
