@@ -1448,7 +1448,8 @@ test('an intent file another host resolved no longer blocks this process', { ski
   assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
   const write = await rt2.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_CROSS_HOST_AFTER' })
   assert.equal(write.ok, true, JSON.stringify(write), 'the resolved-away intent no longer blocks writes')
-  assert.equal(existsSync(pendingPath), false, 'the pending row is journaled once the intent is gone')
+  const queuedAfterResolve = existsSync(pendingPath) ? JSON.parse(readFileSync(pendingPath, 'utf8')).map(row => row.id) : []
+  assert.equal(queuedAfterResolve.includes('arc-cross'), false, 'the resolved row never re-queues from a stale copy')
   assert.match(readFileSync(join(botsDir, 'b1', 'MEMORY.md'), 'utf8'), /CANARY_CROSS_HOST_AFTER/)
 })
 
@@ -1497,6 +1498,10 @@ test('a persist keeps rows another host appended to the queue file', { skip: pro
   await rt2.channelCall('memory-history', { botId: 'b1' })
   queued = JSON.parse(readFileSync(pendingPath, 'utf8')).map(row => row.id)
   assert.ok(queued.includes('arc-mh-fg'), 'the foreign row survives the round-3 persist (queued=' + queued.join(',') + ')')
+  // The stale queue copy must not journal a cutoff against the memory the other
+  // host just restored.
+  const journalRowsAfterResolve = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(journalRowsAfterResolve.filter(row => row.id === 'arc-mh' && row.op === 'archive').length, 0, 'the restored memory never gets a cutoff row from the stale queue copy')
   // A fresh host reads the queue file directly: the foreign cutoff journals at last.
   chmodSync(botsDir, 0o755)
   const third = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })

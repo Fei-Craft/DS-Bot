@@ -406,6 +406,12 @@ export function install(rt) {
       if (!seen.has(`${safeId(id)}.json`)) {
         unresolvedRollbackIntents.delete(id)
         unresolvedRollbackDirs.delete(id)
+        // The file's gone: another host resolved the intent and removed its row
+        // from the queue file too. Drop the stale mirror/held copies and the
+        // read cache, or the unsuppressed row would journal a cutoff against
+        // the restored memory and resurrect on disk.
+        forgetPendingArchiveRow({ id, op: 'archive' })
+        pendingArchiveRowsRead = undefined
       }
     }
   }
