@@ -648,6 +648,8 @@ const findGlobBracketClose = (pattern, openIdx) => {
   return -1
 }
 
+const isLetterOrNonAscii = code => code > 127 || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+
 const matchPosixCharClass = (name, code) => {
   switch (name) {
     case 'alnum': return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
@@ -702,6 +704,9 @@ function matchGlobSegment(pattern, text, { failClosed = false } = {}) {
         if (closeInner !== -1) {
           const inner = tok.body.slice(j + 2, closeInner)
           if (delim === ':') {
+            if (failClosed && (inner === 'upper' || inner === 'lower') && isLetterOrNonAscii(code)) {
+              return true
+            }
             const matched = matchPosixCharClass(inner, code)
             if (matched === true) {
               hit = true
@@ -1906,41 +1911,53 @@ const MAX_OVERFLOW_BRACE_DEPTH = 32
 const MAX_JSON_WALK_DEPTH = 64
 const MAX_JSON_WALK_NODES = 8192
 
-// Detects Windows cmd.exe `%VAR%`, `%ProgramFiles(x86)%`, `%VAR:old=new%` (including
-// quote-stripping `%VAR:"=%` / `%VAR:'=%`), `%VAR:~0,5%`, and batch specials (`%~`, `%*`, `%%`),
-// without flagging benign JSON strings like `"+3.5%"`, `"%20"`, `"50%off"`, `"%Y-%m-%d"`,
-// `"%H:%M:%S"`, `"%s=%d"`, or `"%s(%d)"`.
+// Detects Windows cmd.exe `%VAR%`, `%ProgramFiles(x86)%`, `%foo-bar%`, `%VAR:old=new%`
+// (including quote-stripping `%VAR:"=%` / `%VAR:'=%`), `%VAR:~0,5%`, batch specials (`%~`,
+// `%*`, `%%`, `%0`–`%9` when not URL `%HH`), and delayed expansion (`!VAR!`, `!VAR:a=b!`),
+// in strictly O(N) linear time without flagging `"+3.5%"`, `"%20"`, `"50%off"`, `"%Y-%m-%d"`,
+// `"%H:%M:%S"`, `"%s=%d"`, `"%s(%d)"`, or single `"!ok"`.
 function hasWindowsPctVar(str) {
-  if (!str.includes('%')) return false
-  if (/%(?:[~*%])/.test(str)) return true
-  if (/%[A-Za-z_][A-Za-z0-9_]*(?:\([A-Za-z0-9_ -]+\))?[A-Za-z0-9_]*%/.test(str)) return true
-  if (/%[A-Za-z_][A-Za-z0-9_]*(?:\([A-Za-z0-9_ -]+\))?:(?:~|[^%=\r\n]*=[^%\r\n]*%)/.test(str)) return true
+  if (str.includes('%')) {
+    if (/%(?:[~*%]|[0-9](?![0-9A-Fa-f]))/.test(str)) return true
+    if (/%[A-Za-z_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*(?:\([A-Za-z0-9_ .-]+\)[A-Za-z0-9_]*)?%/.test(str)) return true
+    if (/%[A-Za-z_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*(?:\([A-Za-z0-9_ .-]+\)[A-Za-z0-9_]*)?:(?:~|[^%=\r\n]*=[^%\r\n]*%)/.test(str)) return true
+  }
+  if (str.includes('!')) {
+    if (/![A-Za-z_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*(?:\([A-Za-z0-9_ .-]+\)[A-Za-z0-9_]*)?(?::(?:~|[^!=\r\n]*=[^!\r\n]*))?!/.test(str)) return true
+  }
   return false
 }
 
-// Validates a JSON string key/value so even if an attacker crafted the JSON via unquoted
-// Bash `'"'` quoting (`echo {'"'a'"':'"'x,/etc/passwd,y'"'}`) or passed raw JSON to a
-// brace-expanding glob/consumer, no branch can produce a rooted path, drive, tilde, env var,
-// flag, `@`/`<` file ref, or `..` traversal.
-function isSafeJsonString(str, { checkLeadingEscape = false } = {}) {
+const isPathOrGlobLikeJsonText = (str) => {
+  const trimmed = str.trim()
+  if (/^https?:\/\//i.test(trimmed) || /^\d{4}\/\d{2}\/\d{2}$/.test(trimmed)) return false
+  return /[/\\*?[]/.test(str)
+}
+
+const PS_PROVIDER_KEY_RE = /^(?:env|variable|alias|function|filesystem|registry|hklm|hkcu|cert|wsman)$/i
+const SENSITIVE_ENV_VALUE_RE = /^(?:DSH_HOME|DS_BOT_HOME|HOME|USERPROFILE|APPDATA|LOCALAPPDATA)$/i
+
+// Validates every JSON string key/value/element so neither unquoted Bash `'"'` quoting, raw
+// brace-expanding globs, nor embedded inline-script JSON objects can smuggle a rooted path,
+// drive, PowerShell provider, tilde, env var, flag, `@`/`<` file ref, or `..` traversal.
+function isSafeJsonString(str) {
   if (/[{}$`]/.test(str)) return false
   if (/(?:^|[/\\])\.\.(?:$|[/\\])/.test(str)) return false
   if (/[=:]~/.test(str)) return false
   if (hasWindowsPctVar(str)) return false
-  if (checkLeadingEscape) {
-    const head = (str.includes(',') ? str.slice(0, str.indexOf(',')) : str).trimStart()
-    if (head !== '') {
-      if (
-        /^(?:[/\\~]|[@<](?:[/\\~]|[A-Za-z]:|\.\.))/.test(head)
-        || /^-[A-Za-z]/.test(head)
-        || /^[A-Za-z]:/.test(head)
-        || /^(?:env|variable|alias|function|filesystem|registry|hklm|hkcu|cert|wsman):/i.test(head)
-        || /^[A-Za-z][A-Za-z0-9_.-]*::/.test(head)
-        || /=(?:[/\\~]|[@<](?:[/\\~]|[A-Za-z]:|\.\.)|[A-Za-z]:)/.test(head)
-        || head.replace(/\\/g, '/').toLowerCase().split('/').some(segCanExplicitlyMatchDotDot)
-      ) {
-        return false
-      }
+  const head = (str.includes(',') ? str.slice(0, str.indexOf(',')) : str).trimStart()
+  if (head !== '') {
+    if (
+      /^(?:[/\\]|~(?:$|[/\\A-Za-z_+-]))/.test(head)
+      || /^[@<](?:[/\\~]|[A-Za-z]:|\.\.)/.test(head)
+      || /^-[A-Za-z]/.test(head)
+      || /^[A-Za-z]:/.test(head)
+      || /^(?:env|variable|alias|function|filesystem|registry|hklm|hkcu|cert|wsman):(?!\s|$)/i.test(head)
+      || /^[A-Za-z][A-Za-z0-9_.-]*::/.test(head)
+      || /=(?:[/\\~]|[@<](?:[/\\~]|[A-Za-z]:|\.\.)|[A-Za-z]:)/.test(head)
+      || head.replace(/\\/g, '/').toLowerCase().split('/').some(segCanExplicitlyMatchDotDot)
+    ) {
+      return false
     }
   }
   if (str.includes(',')) {
@@ -1957,10 +1974,10 @@ function isSafeJsonString(str, { checkLeadingEscape = false } = {}) {
 }
 
 // Positive allowlist for valid JSON object/array payloads that exceed MAX_SEARCH_BRACE_VARIANTS.
-// Returns `'"*/**'` for compact JSON objects where every depth-1 brace expansion branch provably
-// begins with `"` (and all keys / array elements pass leading-escape checks), `'**'` for other
-// provably relative safe JSON objects/arrays, or `null` to fall back to `searchPatternCanEscapeBase`.
-function safeJsonOverflowWildcard(raw) {
+// Returns `'"*/**'` only for compact JSON objects where every depth-1 brace expansion branch
+// provably begins with `"` AND no key/value/element is path- or glob-shaped; `'**'` for other
+// provably relative safe JSON objects/arrays; or `null` to fall back to `searchPatternCanEscapeBase`.
+function safeJsonOverflowWildcard(raw, { forbidGlobWildcards = false } = {}) {
   if (raw.length < 2) return null
   if (/[$`]/.test(raw)) return null
   const isHereString = (raw.startsWith('@\n') || raw.startsWith('@\r\n')) && raw.endsWith('\n@')
@@ -1977,30 +1994,36 @@ function safeJsonOverflowWildcard(raw) {
   }
   if (parsed === null || typeof parsed !== 'object') return null
 
-  const stack = [{ value: parsed, depth: 0, asArrayElement: false }]
+  const stack = [{ value: parsed, depth: 0 }]
   let nodes = 0
   let canNarrowToQuoted = true
   while (stack.length > 0) {
-    const { value, depth, asArrayElement } = stack.pop()
+    const { value, depth } = stack.pop()
     nodes += 1
     if (nodes > MAX_JSON_WALK_NODES || depth > MAX_JSON_WALK_DEPTH) return null
     if (typeof value === 'string') {
-      if (!isSafeJsonString(value, { checkLeadingEscape: asArrayElement })) return null
-      if (asArrayElement && !/^https?:\/\//i.test(value.trimStart()) && /[/\\*?[]/.test(value)) {
-        canNarrowToQuoted = false
-      }
+      if (!isSafeJsonString(value)) return null
+      if (forbidGlobWildcards && !/^https?:\/\//i.test(value.trimStart()) && /[*?[]/.test(value)) return null
+      if (isPathOrGlobLikeJsonText(value)) canNarrowToQuoted = false
       continue
     }
     if (value === null || typeof value !== 'object') continue
     if (Array.isArray(value)) {
       for (let i = 0; i < value.length; i += 1) {
-        stack.push({ value: value[i], depth: depth + 1, asArrayElement: true })
+        stack.push({ value: value[i], depth: depth + 1 })
       }
     } else {
       for (const [k, v] of Object.entries(value)) {
-        if (!isSafeJsonString(k, { checkLeadingEscape: true })) return null
-        if (/^[A-Za-z]$/.test(k) && typeof v === 'string' && /^[/\\]/.test(v.trimStart())) return null
-        stack.push({ value: v, depth: depth + 1, asArrayElement: false })
+        if (!isSafeJsonString(k)) return null
+        if (forbidGlobWildcards && !/^https?:\/\//i.test(k.trimStart()) && /[*?[]/.test(k)) return null
+        if (isPathOrGlobLikeJsonText(k)) canNarrowToQuoted = false
+        if (typeof v === 'string') {
+          if (/^[A-Za-z]$/.test(k) && /[/\\*?[:.~-]/.test(v)) return null
+          if (PS_PROVIDER_KEY_RE.test(k) && (/^[:~]/.test(v.trimStart()) || /[/\\*?[]/.test(v) || SENSITIVE_ENV_VALUE_RE.test(v.trim()))) {
+            return null
+          }
+        }
+        stack.push({ value: v, depth: depth + 1 })
       }
     }
   }
@@ -2031,10 +2054,12 @@ function safeJsonOverflowWildcard(raw) {
   return '**'
 }
 
+const EMBEDDED_SCRIPT_GADGET_RE = /\b(?:glob|iglob|fnmatch|scandir|listdir|walk|sep|altsep|pardir|environ|getenv|expanduser|realpath|abspath|Path|chr|ord|bytes|bytearray|b64decode|fromhex|codecs|eval|exec|getattr|__import__|importlib|builtins|__builtins__|__subclasses__|__globals__|os|sys|ctypes|socket|subprocess|shutil|system|popen)\b/
+
 // Allows safe JSON objects embedded inside benign inline script/call tokens (e.g.
 // `python -c 'import json; open("pool.json","w").write(json.dumps({...}))'`) ONLY when
-// every top-level `{...}` individually passes `safeJsonOverflowWildcard` AND the surrounding
-// outer text contains zero path/glob/variable/flag escape characters. Always returns `'**'`.
+// every top-level `{...}` individually passes `safeJsonOverflowWildcard` (with glob wildcards
+// forbidden) AND the surrounding outer text contains zero path/glob/variable/script gadgets.
 function safeEmbeddedJsonOverflowWildcard(raw) {
   if (/[$`]/.test(raw) || !raw.includes('{')) return null
   let stripped = ''
@@ -2072,26 +2097,102 @@ function safeEmbeddedJsonOverflowWildcard(raw) {
         }
       }
     }
-    if (end === -1 || safeJsonOverflowWildcard(raw.slice(i, end + 1)) === null) return null
+    if (end === -1 || safeJsonOverflowWildcard(raw.slice(i, end + 1), { forbidGlobWildcards: true }) === null) return null
     foundJson = true
     stripped += 'x'
     i = end + 1
   }
   if (!foundJson) return null
-  if (/^[.(-]/.test(stripped) || stripped.includes('..') || /[/\\:~%$`@<|#^?*[\]!+{}]/.test(stripped)) {
+  if (
+    /^[.(-]/.test(stripped)
+    || stripped.includes('..')
+    || /[/\\:~%$`@<|#^?*[\]!+{}]/.test(stripped)
+    || EMBEDDED_SCRIPT_GADGET_RE.test(stripped)
+  ) {
     return null
   }
   return '**'
 }
 
-// Positive allowlist for `[`-prefixed segments containing `{` that represent JSON arrays of objects
-// (or comma/slash-split prefixes thereof, e.g. `[{"a":1}]`, `[{"a":1`, `[{"url":"https:`), preventing
-// `globSegmentCouldMatch`'s empty static-prefix false positive on `..` without relaxing any non-JSON glob.
+function jsonHasBracesInStrings(root) {
+  const stack = [root]
+  let nodes = 0
+  while (stack.length > 0) {
+    const val = stack.pop()
+    nodes += 1
+    if (nodes > MAX_JSON_WALK_NODES) return true
+    if (typeof val === 'string') {
+      if (/[{}]/.test(val)) return true
+      continue
+    }
+    if (val === null || typeof val !== 'object') continue
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i += 1) stack.push(val[i])
+    } else {
+      for (const [k, v] of Object.entries(val)) {
+        if (/[{}]/.test(k)) return true
+        stack.push(v)
+      }
+    }
+  }
+  return false
+}
+
+// Returns true when every closed `{...}` span inside `str` is free of `-`, `[`, `]` (so Zsh
+// `BRACE_CCL` can never synthesize a closing `]` character) and has balanced braces.
+function closedBracesCannotEmitCloseBracket(str) {
+  const stack = []
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i]
+    if (ch === '{') {
+      stack.push(i)
+      if (stack.length > MAX_OVERFLOW_BRACE_DEPTH) return false
+    } else if (ch === '}') {
+      if (stack.length === 0) return false
+      const open = stack.pop()
+      if (/[-[\]]/.test(str.slice(open + 1, i))) return false
+    }
+  }
+  return true
+}
+
+// Positive allowlist for `[`-prefixed segments containing `{` that represent valid JSON arrays
+// (or brace-expanded property branches like `["a":{"b":1}]`, or strict split prefixes like
+// `[{"a":1`, `[{"a":[1]`, `[{"url":"https:`, `[{"a":{"b":1},"url":"https:`), preventing
+// `globSegmentCouldMatch`'s empty static-prefix false positive on `..` while rejecting all Zsh
+// `BRACE_CCL` ranges (e.g. `[".{[-_}.`, `["{.-0}{[-_}[.]`) and non-JSON globs.
 function isSafeJsonArraySegment(seg) {
   if (seg === '[{}]') return true
-  if (!/^\[\s*(?:\{\s*)?"/.test(seg) || /[$`,]/.test(seg)) return false
+  if (!/^\[\s*(?:\{\s*)?"/.test(seg) || /[$`]/.test(seg)) return false
   const firstClose = seg.indexOf(']')
-  if (firstClose === -1 || firstClose === seg.length - 1) return true
+  // Split prefix of a JSON object array with ZERO `}` (e.g. `[{"a":1`, `[{"url":"https:`,
+  // `[{"a":[1]`): brace expansion and Zsh BRACE_CCL cannot fire without `}`, and with no `]`
+  // (literal `[`) or a single `]` at the very end (one 1-char bracket class) it can never match `..`.
+  if (!seg.includes('}') && (firstClose === -1 || firstClose === seg.length - 1)) {
+    return /^\[\s*\{\s*"[^"{}[\]\\]*"\s*:/.test(seg)
+  }
+  if (firstClose === -1) {
+    // Split prefix containing a closed nested object (e.g. `[{"a":{"b":1}` or
+    // `[{"a":{"b":1},"url":"https:`): with zero `]` and no closed `{...}` able to emit `]`,
+    // leading `[` remains literal in every shell and can never match `..`.
+    return /^\[\s*\{\s*"[^"{}[\]\\]*"\s*:/.test(seg) && closedBracesCannotEmitCloseBracket(seg.slice(1))
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(seg)
+  } catch {
+    if (firstClose === seg.length - 1 && /^\[\s*"[^"{}[\]\\]*"\s*:/.test(seg)) {
+      try {
+        parsed = JSON.parse(`[{${seg.slice(1, -1)}}]`)
+      } catch {
+        return false
+      }
+    } else {
+      return false
+    }
+  }
+  if (!Array.isArray(parsed) || jsonHasBracesInStrings(parsed)) return false
+  if (firstClose === seg.length - 1) return true
   // When `]` appears before end (e.g. `[{"prices":[12.34]}]`, `[{"unit-price":[1]}]`,
   // `[{"message":"[INFO] Report saved."}]`, or `[{"a":"]["}]`), only allow valid JSON arrays
   // where either the tail is purely literal (valid JSON arrays always end with literal `]`, so
@@ -2103,16 +2204,13 @@ function isSafeJsonArraySegment(seg) {
   if (!tailIsPureLiteral && (/[.\\-]|\[[:.=]/.test(head) || /[#()|*?.\\!^{-]|\[[:.=]/.test(tail))) {
     return false
   }
-  try {
-    return Array.isArray(JSON.parse(seg))
-  } catch {
-    return false
-  }
+  return true
 }
 
 // Strict fail-closed check for non-JSON brace overflows: only returns false (allowing relative `**`)
 // when it is provably impossible for any expansion to introduce a variable, drive, tilde, root `/`,
-// shell grouping/quantifier, backslash-escaped dot, empty brace branch, or `..` segment.
+// shell grouping/quantifier, backslash-escaped dot, empty brace branch, Zsh `BRACE_CCL` comma-free
+// brace group (e.g. `{--0}`, `{9-;}`, `{"-&}`), or `..` segment.
 const searchPatternCanEscapeBase = (raw) => {
   const normalized = raw.replace(/\\/g, '/')
   if (/[$%:~`(#^]/.test(normalized) || normalized.startsWith('/') || normalized.includes('..')) return true
@@ -2120,16 +2218,19 @@ const searchPatternCanEscapeBase = (raw) => {
   if (traversalSegListsFor(normalized.toLowerCase()).some(segs => segs.some(segCanExplicitlyMatchDotDot))) return true
   if (hasEmptyBraceAlternative(normalized)) return true
   let depth = 0
+  const hasCommaAtDepth = []
   for (let i = 0; i < normalized.length; i += 1) {
     const ch = normalized[i]
     if (ch === '{') {
       depth += 1
       if (depth > MAX_OVERFLOW_BRACE_DEPTH) return true
+      hasCommaAtDepth[depth] = false
     } else if (ch === '}') {
-      if (depth === 0) return true
+      if (depth === 0 || !hasCommaAtDepth[depth]) return true
       depth -= 1
-    } else if (depth > 0 && (ch === '/' || ch === '.')) {
-      return true
+    } else if (depth > 0) {
+      if (ch === ',') hasCommaAtDepth[depth] = true
+      else if (ch === '/' || ch === '.') return true
     }
   }
   return depth !== 0
