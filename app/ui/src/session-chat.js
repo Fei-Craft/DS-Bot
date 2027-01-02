@@ -884,7 +884,6 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           || data?.code === 'bot/refused'
           || data?.code === 'bot/invalid'
           || data?.code === 'bot/stale'
-          || data?.code === 'bot/stream-overflow'
           || data?.code === 'bot/session-corrupt'
         releaseRollover()
         setState(current => ({

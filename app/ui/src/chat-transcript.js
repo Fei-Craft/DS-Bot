@@ -2355,9 +2355,7 @@ export const Transcript = memo(function Transcript({
     && hasCorruptRecord
   const sessionNotice = !isRoom && !hasRecoveryCard && (dmChat.terminalError || dmChat.failed)
     ? h('div', { className: 'dsb-session-error', role: 'alert' },
-      h('span', null, dmChat.terminalError?.code === 'bot/stream-overflow'
-        ? t('Live updates paused: message too large')
-        : dmChat.terminalError ? t('Session unavailable') : t('Couldn’t load this conversation')),
+      h('span', null, dmChat.terminalError ? t('Session unavailable') : t('Couldn’t load this conversation')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: dmChat.retry }, t('Retry')))
     : null
 

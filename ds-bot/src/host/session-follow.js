@@ -473,6 +473,75 @@ export function install(rt) {
     throw stale('Session history no longer reaches the reconnect position')
   }
 
+
+
+  // The window reads one whole SSE frame into a fixed char buffer and drops the stream when a
+  // single frame overshoots it. A heavy tool session can pack more than that into the opening
+  // snapshot alone, so the opening frame is byte-budgeted here: newest records are kept, older
+  // ones are dropped, and a record bigger than the whole budget is replaced by a placeholder
+  // keeping its event's type/seq/id so the transcript chain still renders. Real payloads sit in
+  // different shapes per event family (assistant/message body in data.message.content, tool
+  // results in data.inputs/result, attempt streams in data.stream), so trimming is
+  // shape-agnostic: any single string that alone overshoots the budget is replaced in place,
+  // with a whole-data fallback for structures that stay huge after trimming.
+  const SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
+  const SNAPSHOT_BUDGET_RESERVE = 256
+  const OVERSIZE_STRING_CHARS = 64 * 1024
+  const sseFrameBytes = value => Buffer.byteLength('event: frame\n' + 'data: ' + JSON.stringify(value) + '\n\n')
+  const placeholderNote = bytes => '[message omitted from the opening snapshot: larger than the ' + (SNAPSHOT_MAX_BYTES / 1024 / 1024) + ' MiB budget (' + Math.max(1, Math.round(bytes / 1024)) + ' KB). Scroll earlier history to view it.]'
+  const trimHugeStrings = (node, note) => {
+    if (typeof node === 'string') return node.length > OVERSIZE_STRING_CHARS ? note : node
+    if (Array.isArray(node)) return node.map(item => trimHugeStrings(item, note))
+    if (node && typeof node === 'object') {
+      const out = {}
+      for (const key of Object.keys(node)) out[key] = trimHugeStrings(node[key], note)
+      return out
+    }
+    return node
+  }
+  const oversizePlaceholder = (record, bytes) => {
+    const note = placeholderNote(bytes)
+    const event = { ...record?.event, data: trimHugeStrings(record?.event?.data ?? {}, note) }
+    if (Buffer.byteLength(JSON.stringify(event)) > 64 * 1024) {
+      event.data = record?.event?.type === 'assistant/message'
+        ? { message: { content: [{ type: 'text', text: note }] } }
+        : { content: [{ type: 'text', text: note }] }
+    }
+    return { ...record, event }
+  }
+  const budgetSnapshot = value => {
+    if (value?.type !== 'snapshot' || !Array.isArray(value.records) || sseFrameBytes(value) <= SNAPSHOT_MAX_BYTES) return value
+    const empty = sseFrameBytes({ ...value, records: [] })
+    const kept = []
+    let dropped = 0
+    let used = empty + SNAPSHOT_BUDGET_RESERVE
+    for (let i = value.records.length - 1; i >= 0; i -= 1) {
+      const record = value.records[i]
+      const bytes = Buffer.byteLength(JSON.stringify(record)) + 1
+      if (used + bytes <= SNAPSHOT_MAX_BYTES) {
+        kept.push(record)
+        used += bytes
+        continue
+      }
+      if (bytes > SNAPSHOT_MAX_BYTES - empty) {
+        const placeholder = oversizePlaceholder(record, bytes - 1)
+        const placeholderBytes = Buffer.byteLength(JSON.stringify(placeholder)) + 1
+        if (used + placeholderBytes <= SNAPSHOT_MAX_BYTES) {
+          kept.push(placeholder)
+          used += placeholderBytes
+          dropped += 1
+          continue
+        }
+        dropped += i + 1
+        break
+      }
+      dropped += i + 1
+      break
+    }
+    if (dropped === 0) return value
+    return { ...value, records: kept.reverse(), snapshotTruncated: { droppedMessages: dropped, budgetBytes: SNAPSHOT_MAX_BYTES } }
+  }
+
   async function* resumedFollow(request, after, signal) {
     const rawOpeningTimeout = rt.config?.sessionFollowOpeningTimeoutMs
     const openingTimeoutMs = Number.isFinite(rawOpeningTimeout) && rawOpeningTimeout > 0
@@ -834,7 +903,7 @@ export function install(rt) {
                 if (stop.signal.aborted) break
                 if (!live) await waitForDemand()
                 const { address } = follow.request
-                const value = frame?.type === 'snapshot' ? withMentionRecords(address, frame, projectText)
+                const value = frame?.type === 'snapshot' ? budgetSnapshot(withMentionRecords(address, frame, projectText))
                   : frame?.type === 'event' ? { ...frame, event: projectEvent(address, frame.event, { live }) } : projectStream(address, frame, projectText)
                 if (stop.signal.aborted || !write('frame', value, { live })) break
                 if (frame?.type === 'snapshot') {
