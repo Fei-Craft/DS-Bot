@@ -1248,6 +1248,15 @@ describe('CI workflow separation and path classification', () => {
     }
   })
 
+  it('wires plugins changes to the cross-platform plugins job without triggering unrelated suites', () => {
+    const fast = runClassifier('test.yml', ['plugins/grok-bot-bridge/server.js'])
+    assert.equal(fast.plugins, 'true')
+    assert.equal(fast.ds_bot, 'false')
+    assert.equal(fast.app_unit, 'false')
+    assert.equal(fast.mobile, 'false')
+    assert.equal(fast.docker, 'false')
+  })
+
   it('runs workflow contract tests in test.yml when workflows or tested root scripts change', () => {
     const testDir = join(PLUGIN_ROOT, 'test')
     const testedRootScripts = new Set()
@@ -1450,6 +1459,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.mobile_android_native, 'true')
       assert.equal(fast.link, 'true')
       assert.equal(fast.cloud_auth, 'true')
+      assert.equal(fast.plugins, 'true')
       assert.equal(fast.telemetry, 'true')
       assert.equal(fast.docker, 'true')
     }
@@ -1613,7 +1623,24 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(devTestPush.win_harness_warm, 'false')
     assert.equal(devTestPush.app_unit_win, 'false')
     assert.equal(devTestPush.node26, 'false')
+    assert.equal(devTestPush.plugins, 'false')
     assert.equal(devTestPush.docker, 'false')
+
+    const devPluginPush = runClassifier('test.yml', ['plugins/grok-bot-bridge/server.js'], {
+      EVENT: 'push',
+      REF: 'refs/heads/dev',
+      BASE_REF: '',
+    })
+    assert.equal(devPluginPush.full, 'false')
+    assert.equal(devPluginPush.plugins, 'true')
+
+    const testWf = loadWorkflow('test.yml')
+    const pluginsOs = String(testWf.jobs.plugins?.strategy?.matrix?.os || '')
+    assert.match(
+      pluginsOs,
+      /github\.event_name == 'push' && needs\.changes\.outputs\.full != 'true' && '\["ubuntu-latest"\]' \|\| '\["ubuntu-latest","windows-latest"\]'/u,
+      'plugins matrix must stay Linux-only on non-full push events (dev and main) while running both Linux and Windows on PRs and full runs',
+    )
 
     for (const ref of ['refs/heads/dev', 'refs/heads/main']) {
       for (const file of ['ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json']) {
@@ -1651,11 +1678,13 @@ describe('CI workflow separation and path classification', () => {
       REF: 'refs/heads/main',
       BASE_REF: '',
     })
+    assert.equal(mainTestPush.full, 'false')
     assert.equal(mainTestPush.ds_bot, 'true')
     assert.equal(mainTestPush.ds_bot_browser, 'true')
     assert.equal(mainTestPush.ds_bot_win, 'false')
     assert.equal(mainTestPush.win_harness_warm, 'false')
     assert.equal(mainTestPush.app_unit_win, 'false')
+    assert.equal(mainTestPush.plugins, 'true')
     assert.equal(mainTestPush.telemetry, 'true')
     assert.equal(mainTestPush.mobile_android_native, 'true')
     assert.equal(mainTestPush.docker, 'true')
@@ -2197,7 +2226,7 @@ describe('CI workflow separation and path classification', () => {
 })
 
 describe('draft pull request light mode and manual draft full runs', () => {
-  it('exposes the force_full workflow_call input, gates all 13 heavy jobs on draft_light, and keeps the required Test result contract', () => {
+  it('exposes the force_full workflow_call input, gates all 14 heavy jobs on draft_light, and keeps the required Test result contract', () => {
     const wf = loadWorkflow('test.yml')
 
     assert.deepEqual(wf.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft'])
@@ -2217,7 +2246,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const heavyJobs = Object.keys(wf.jobs)
       .filter((jobId) => !['changes', 'scan', 'result', 'publish-docker', 'warm-windows-harness'].includes(jobId))
       .sort()
-    assert.equal(heavyJobs.length, 13)
+    assert.equal(heavyJobs.length, 14)
     for (const jobId of heavyJobs) {
       assert.match(
         String(wf.jobs[jobId].if || ''),
@@ -2292,7 +2321,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const forced = runClassifier('test.yml', ['README.md'], { PR_DRAFT: 'true', FORCE_FULL: 'true' })
     assert.equal(forced.draft_light, 'false', 'force_full must override the draft light mode')
     assert.equal(forced.full, 'true')
-    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node26', 'app_unit', 'app_unit_win', 'mobile', 'mobile_android_native', 'link', 'cloud_auth', 'telemetry', 'docker']) {
+    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node26', 'app_unit', 'app_unit_win', 'mobile', 'mobile_android_native', 'link', 'cloud_auth', 'plugins', 'telemetry', 'docker']) {
       assert.equal(forced[key], 'true', `force_full must run the full matrix: ${key}`)
     }
 

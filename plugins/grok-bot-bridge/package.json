@@ -1,0 +1,19 @@
+{
+  "name": "grok-bot-bridge-mcp",
+  "version": "0.1.0",
+  "description": "Minimal offline-first MCP bridge that delegates tasks to a Grok Bot routine webhook and collects one-shot local answers. Zero dependencies.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "grokbot-answer": "./cli/answer.js",
+    "grokbot-setup-template": "./cli/setup-template.js"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.mjs"
+  },
+  "license": "Apache-2.0"
+}

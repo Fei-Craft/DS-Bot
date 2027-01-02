@@ -84,6 +84,7 @@ jobs:
       mobile_android_native: ${{ steps.filter.outputs.mobile_android_native }}
       link: ${{ steps.filter.outputs.link }}
       cloud_auth: ${{ steps.filter.outputs.cloud_auth }}
+      plugins: ${{ steps.filter.outputs.plugins }}
       telemetry: ${{ steps.filter.outputs.telemetry }}
       docker: ${{ steps.filter.outputs.docker }}
     steps:
@@ -185,6 +186,7 @@ jobs:
             mobile_android_native=true
             link=true
             cloud_auth=true
+            plugins=true
             telemetry=true
             docker=true
           elif [ "$main_push" = "true" ]; then
@@ -198,6 +200,7 @@ jobs:
             mobile_android_native=true
             link=true
             cloud_auth=true
+            plugins=true
             telemetry=true
             docker=true
           else
@@ -211,6 +214,7 @@ jobs:
             mobile_android_native=false
             link=false
             cloud_auth=false
+            plugins=false
             telemetry=false
             docker=false
             if has '^(ds-bot/|link/|cloud-auth/|app/package\.json$|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|scan|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping|run-node-tests)\.mjs$|\.github/alpha-train\.json$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
@@ -220,6 +224,7 @@ jobs:
             if has '^(mobile/(plugins/(android-native/|android-native-test/|android-native\.js$|android-release-signing\.js$)|assets/|app\.(json|config\.js)$|package(-lock)?\.json$)|link/package-lock\.json$|ds-bot/package\.json$)'; then mobile_android_native=true; fi
             if has '^link/'; then link=true; fi
             if has '^(cloud-auth/|ds-bot/src/shared/oauth-stage\.js$)'; then cloud_auth=true; fi
+            if has '^plugins/'; then plugins=true; fi
             if has '^(telemetry/|ds-bot/src/host/(telemetry|provider-presets)\.js$)'; then telemetry=true; fi
             if has '^(docker/|docker-compose.*\.yml$|\.dockerignore$)'; then docker=true; fi
             # Hotfix PRs targeting main still run the fast 6-shard Windows unit suites
@@ -272,6 +277,7 @@ jobs:
             echo "mobile_android_native=$mobile_android_native"
             echo "link=$link"
             echo "cloud_auth=$cloud_auth"
+            echo "plugins=$plugins"
             echo "telemetry=$telemetry"
             echo "docker=$docker"
           } | tee -a "$GITHUB_OUTPUT"
@@ -829,6 +835,46 @@ jobs:
           node-version: 24
       - run: npm test
 
+  plugins:
+    name: Plugins (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.plugins == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Push fast-lanes (dev and main) stay Linux-only so merges and Docker :latest
+        # publishing never wait or fail on Windows runners; PRs touching plugins/,
+        # release PRs, and the daily dev Nightly verify both Linux and Windows.
+        os: ${{ fromJSON(github.event_name == 'push' && needs.changes.outputs.full != 'true' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.changes.outputs.checkout_ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run plugin tests
+        run: |
+          set -euo pipefail
+          found=0
+          for pkg in plugins/*/package.json; do
+            [ -f "$pkg" ] || continue
+            found=1
+            dir="$(dirname "$pkg")"
+            echo "::group::$dir"
+            npm --prefix "$dir" test
+            echo "::endgroup::"
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No plugin package.json found under plugins/*" >&2
+            exit 1
+          fi
+
   telemetry:
     name: Telemetry Worker
     needs: changes
@@ -933,7 +979,7 @@ jobs:
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
     name: ${{ inputs.force_full && 'Draft full test result' || 'Test result' }}
-    needs: [changes, test, test-browser, test-windows, warm-windows-harness, test-node26, release-milestone, scan, app, app-windows, mobile, mobile-android-native, link, cloud-auth, telemetry, docker]
+    needs: [changes, test, test-browser, test-windows, warm-windows-harness, test-node26, release-milestone, scan, app, app-windows, mobile, mobile-android-native, link, cloud-auth, plugins, telemetry, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -966,6 +1012,8 @@ jobs:
           LINK_RESULT: ${{ needs.link.result }}
           RUN_CLOUD_AUTH: ${{ needs.changes.outputs.cloud_auth }}
           CLOUD_AUTH_RESULT: ${{ needs.cloud-auth.result }}
+          RUN_PLUGINS: ${{ needs.changes.outputs.plugins }}
+          PLUGINS_RESULT: ${{ needs.plugins.result }}
           RUN_TELEMETRY: ${{ needs.changes.outputs.telemetry }}
           TELEMETRY_RESULT: ${{ needs.telemetry.result }}
           RUN_DOCKER: ${{ needs.changes.outputs.docker }}
@@ -1008,6 +1056,7 @@ jobs:
           check "mobile-android-native" "$RUN_MOBILE_ANDROID_NATIVE" "$MOBILE_ANDROID_NATIVE_RESULT"
           check "link" "$RUN_LINK" "$LINK_RESULT"
           check "cloud-auth" "$RUN_CLOUD_AUTH" "$CLOUD_AUTH_RESULT"
+          check "plugins" "$RUN_PLUGINS" "$PLUGINS_RESULT"
           check "telemetry" "$RUN_TELEMETRY" "$TELEMETRY_RESULT"
           check "docker" "$RUN_DOCKER" "$DOCKER_RESULT"
           exit "$fail"
