@@ -42,7 +42,7 @@ import { stripToolCallTags } from '../shared/assistant-text.js'
 import { isWaitingCall } from '../shared/closed-cards.js'
 import { callMark } from './call-mark.js'
 import { isDrawn, keepViewApart, placeView, placedViewKey, savedCallKey, savedCallView, staleViewNote, trimSavedCalls, unknownViewNote, viewRevisionNote } from '../shared/view-in-place.js'
-import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
+import { compactToolSchema, inlineToolSchemaRefs, openAiCuaSchema, plainToolSchema } from './tool-schema.js'
 import { orderToolsByStability } from './tool-bucket-order.js'
 import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
@@ -4637,6 +4637,8 @@ export function install(rt) {
 
   const plainSchemas = new WeakMap()
   const resolvedSchemas = new WeakMap()
+  const openAiCuaSchemas = new WeakMap()
+  const openAiApis = new Set(['openai-completions', 'openai-responses'])
   ctx.on('llm/stream', function plainConnectorSchemas(options, next) {
     flushPendingToolMasks()
     if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || !Array.isArray(options.tools)) return next()
@@ -4648,11 +4650,12 @@ export function install(rt) {
     const normalized = enabled.map((tool) => {
       if (tool === null || typeof tool !== 'object' || tool.parameters === null || typeof tool.parameters !== 'object') return tool
       const connector = tool.name?.startsWith('mcp__') === true
-      const cache = connector ? plainSchemas : resolvedSchemas
+      const openAiCua = isBot && tool.name === 'cua' && rt.isPiAiProvider?.(options.provider, openAiApis)
+      const cache = connector ? plainSchemas : openAiCua ? openAiCuaSchemas : resolvedSchemas
       let entry = cache.get(tool.parameters)
       if (entry === undefined) {
         const simplified = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
-        const plain = compactToolSchema(simplified)
+        const plain = compactToolSchema(openAiCua ? openAiCuaSchema(simplified) : simplified)
         const same = plain === tool.parameters || (connector && JSON.stringify(plain) === JSON.stringify(tool.parameters))
         entry = { plain: same ? tool.parameters : plain, same }
         cache.set(tool.parameters, entry)

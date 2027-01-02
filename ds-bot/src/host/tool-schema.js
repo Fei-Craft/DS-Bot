@@ -297,6 +297,48 @@ export function inlineToolSchemaRefs(parameters) {
   return inlineRefs(parameters, parameters, new Set(['#']), new WeakSet(), 0, { remaining: MAX_REF_EXPANSIONS })
 }
 
+// DSH's pointer methods (e.g. click) alternate between object shapes for
+// element targets and coordinates without declaring an outer params type.
+function hasObjectParams(schema) {
+  if (!isSchemaObject(schema)) return false
+  if (schema.type !== undefined) return schema.type === 'object'
+  const variants = schema.anyOf ?? schema.oneOf
+  return Array.isArray(variants) && variants.length > 0 && variants.every(item => item?.type === 'object')
+}
+
+// OpenAI-compatible gateways reject a union at the function root (#4999).
+// Several methods accept identical params, so use anyOf here. DSH still
+// validates the method/params pair against the original discriminated union.
+export function openAiCuaSchema(parameters) {
+  if (!isSchemaObject(parameters)) return parameters
+  const { oneOf, anyOf, ...root } = parameters
+  const branches = oneOf ?? anyOf
+  if (oneOf && anyOf || root.properties || root.required) return parameters
+  if (!Array.isArray(branches) || branches.length === 0) return parameters
+  const methods = []
+  const variants = []
+  for (const branch of branches) {
+    const props = branch?.properties
+    const method = props?.method?.const
+    if (branch?.type !== 'object' || typeof method !== 'string' || !hasObjectParams(props.params)) return parameters
+    const { required } = branch
+    if (Object.keys(props).length !== 2 || !Array.isArray(required)
+      || !required.includes('method') || !required.includes('params')) return parameters
+    methods.push(method)
+    variants.push({ ...props.params, title: method })
+  }
+  return {
+    ...root,
+    type: 'object',
+    properties: {
+      method: { type: 'string', enum: methods },
+      params: { type: 'object', anyOf: variants },
+    },
+    required: ['method', 'params'],
+    additionalProperties: false,
+  }
+}
+
 const META_ONLY_KEYS = ['$schema', '$id', '$comment', '$vocabulary']
 
 function normalizeIdentTokens(value) {

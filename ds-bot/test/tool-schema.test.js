@@ -4,7 +4,7 @@ import { z } from 'zod'
 import * as cuaProtocol from '@deepseek-ai/dsh-cua/protocol'
 const CuaRequest = cuaProtocol.Request
 const CuaSystemInputRequest = cuaProtocol.SystemInputRequest ?? cuaProtocol.SystemPointerRequest
-import { inlineToolSchemaRefs, plainToolSchema } from '../src/host/tool-schema.js'
+import { inlineToolSchemaRefs, openAiCuaSchema, plainToolSchema } from '../src/host/tool-schema.js'
 
 // The schema public#1508 reported from an MCP connector: a union with no type of its
 // own, and an enum that lists null. Moonshot/KIMI refused the whole request for it.
@@ -374,6 +374,21 @@ const findSchemaRefKeywords = (node, path = 'root', seen = new WeakSet()) => {
   }
   return found
 }
+
+test('openAiCuaSchema leaves non-schemas and unions with non-object params intact (#4999)', () => {
+  for (const value of [null, undefined, false, 'cua', []]) assert.equal(openAiCuaSchema(value), value)
+  const branch = (method, params) => ({
+    type: 'object',
+    properties: { method: { const: method }, params },
+    required: ['method', 'params'],
+  })
+  const object = { type: 'object' }
+  const text = { type: 'string' }
+  for (const params of [text, { anyOf: [object, text] }]) {
+    const schema = { oneOf: [branch('listApps', object), branch('other', params)] }
+    assert.equal(openAiCuaSchema(schema), schema)
+  }
+})
 
 // #2657: @deepseek-ai/dsh-cua builds its schema with z.toJSONSchema(requestSchema),
 // which emits a self-referencing $defs.__schema0 for z.json(). Gemini 4 rejects

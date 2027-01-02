@@ -15,7 +15,7 @@ import { createRuntime } from '../index.js'
 import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, LAZY_MCP_TOOLS, SOURCE_KIND, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL, WORKER_TOOLS } from '../src/host/constants.js'
 import { botBrowserToolDefs as botBrowserTools } from '../src/host/browser-plugins.js'
 import { BOT_TOOLS_RETRY_MAX_ATTEMPTS, retryBotToolsDelayMs } from '../src/host/tools.js'
-import { fakeContext } from './fake-ctx.js'
+import { fakeContext, fakePiAiImageRequestTarget } from './fake-ctx.js'
 import { BUILTIN_PACKS } from '../src/host/builtin-packs.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
 
@@ -1194,6 +1194,70 @@ test('the real DSH loop normalizes connector parameters after tool assembly', as
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] }))
   await idle
   assert.deepEqual(seen.tools.find(tool => tool.name === 'mcp__drupal__entity_list').parameters.properties.sort_order, { type: 'string', enum: ['ASC', 'DESC'] })
+})
+
+test('direct cua declarations use an object root only for OpenAI-compatible Bot requests (#4999)', async t => {
+  const catalog = {
+    openai: { baseURL: 'https://gateway.example/v1' },
+    moonshotai: {},
+    deepseek: {},
+    openrouter: {},
+    'github-copilot': {},
+    xai: { api: 'anthropic-messages' },
+    anthropic: {},
+    unknown: {},
+  }
+  const providers = {
+    ...catalog,
+    gateway: { api: 'openai-completions' },
+    responses: { api: 'openai-responses' },
+    other: { api: 'anthropic-messages' },
+    unconfigured: {},
+  }
+  const host = start(TEAM, {
+    settings: { describe: () => [{ ns: 'llm-pi-ai', value: { providers } }] },
+    llm: {
+      listProviders: () => Object.keys(providers).map(id => ({ id, name: id })),
+      listModels: async () => [],
+      listConfigurableProviders: () => Object.keys(providers).map(provider => ({
+        provider, declared: !Object.hasOwn(catalog, provider), settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider],
+      })),
+      imageRequestTarget: fakePiAiImageRequestTarget(Object.keys(providers)),
+    },
+  })
+  t.after(host.stop)
+  await host.call('state', {})
+  const transform = host.ctx.listeners.get('llm/stream').find(fn => fn.name === 'plainConnectorSchemas')
+  host.ctx.llm.stream = options => options.tools
+  const parameters = { ...z.toJSONSchema(CuaSystemInputRequest), type: 'object' }
+  const original = structuredClone(parameters)
+  const send = (provider, sessionId = 'b', name = 'cua') => {
+    const tools = [{ name, parameters }]
+    return transform({ provider, sessionId, tools }, () => tools)[0].parameters
+  }
+  const native = send('other')
+  const schema = send('gateway')
+  assert.equal(schema.type, 'object')
+  for (const key of ['oneOf', 'anyOf', 'allOf', 'enum', 'const', 'not']) assert.equal(key in schema, false, key)
+  assert.deepEqual(schema.required, ['method', 'params'])
+  assert.deepEqual(schema.properties.method.enum, native.oneOf.map(b => b.properties.method.const))
+  assert.deepEqual(schema.properties.params.anyOf.map(({ title, ...params }) => [title, params]),
+    native.oneOf.map(b => [b.properties.method.const, b.properties.params]))
+  assert.deepEqual(send('responses'), schema)
+  for (const id of ['openai', 'moonshotai', 'deepseek']) assert.deepEqual(send(id), schema, id)
+  for (const id of ['other', 'openrouter', 'github-copilot', 'xai', 'anthropic', 'unknown', 'unconfigured']) {
+    assert.deepEqual(send(id), native, id)
+  }
+  assert.deepEqual(send('gateway', 'classic'), native)
+  assert.deepEqual(send('gateway', 'b', 'another_tool'), native)
+  providers.gateway.api = 'anthropic-messages'
+  catalog.openrouter.api = 'openai-completions'
+  for (const fn of host.ctx.listeners.get('settings/document-updated')) fn('llm-pi-ai', 2)
+  assert.deepEqual(send('gateway'), native)
+  assert.deepEqual(send('openrouter'), schema)
+  assert.deepEqual(parameters, original)
+  assert.equal(CuaSystemInputRequest.safeParse({ method: 'listApps', params: {} }).success, true)
+  assert.equal(CuaSystemInputRequest.safeParse({ method: 'screenshot', params: {} }).success, false)
 })
 
 test('the real DSH loop strips recursive $ref/$defs from cua, Notion MCP, and built-in tool schemas before llm/stream (#2657)', async (t) => {

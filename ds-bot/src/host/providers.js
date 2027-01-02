@@ -31,6 +31,7 @@ import {
   sanitizeMaxTokens,
   schemaDefault,
   schemaOf,
+  sharedCatalogProtocol,
 } from './provider-schema.js'
 import {
   PROBE_TIMEOUT_MS,
@@ -128,24 +129,12 @@ const CUSTOM_COMPAT = {
     supportsDeveloperRole: false,
   },
 }
-const RESPONSES_PROVIDERS = new Set(['openai', 'xai', 'meta'])
-const ANTHROPIC_PROVIDERS = new Set(['anthropic', 'minimax', 'minimax-cn'])
-const GEMINI_PROVIDERS = new Set(['google'])
-const COMPLETIONS_PROVIDERS = new Set([
-  'ant-ling', 'baseten', 'cerebras', 'cloudflare-ai-gateway', 'cloudflare-workers-ai',
-  'deepseek', 'fireworks', 'github-copilot', 'groq', 'huggingface', 'kimi-coding',
-  'moonshotai', 'moonshotai-cn', 'nvidia', 'opencode', 'opencode-go', 'openrouter',
-  'qwen-token-plan', 'qwen-token-plan-cn', 'qwen-token-plan-individual', 'qwen-token-plan-individual-cn', 'together',
-  'xiaomi', 'xiaomi-token-plan-ams', 'xiaomi-token-plan-cn', 'xiaomi-token-plan-sgp',
-  'zai', 'zai-coding-cn',
+// Keep the settings default for mixed catalogs separate from the actual
+// protocol of an outgoing request, which can differ from model to model.
+const MIXED_CATALOG_PROVIDERS = new Set([
+  'cloudflare-ai-gateway', 'fireworks', 'github-copilot', 'opencode', 'opencode-go', 'openrouter',
 ])
-const catalogProtocol = id => (
-  RESPONSES_PROVIDERS.has(id) ? 'openai-responses'
-    : ANTHROPIC_PROVIDERS.has(id) ? 'anthropic-messages'
-      : GEMINI_PROVIDERS.has(id) ? 'google-generative-ai'
-        : COMPLETIONS_PROVIDERS.has(id) ? 'openai-completions'
-          : undefined
-)
+const catalogProtocol = id => MIXED_CATALOG_PROVIDERS.has(id) ? 'openai-completions' : sharedCatalogProtocol(id)
 
 // The reference DSH's own Models page derives for a route's key, so a provider added
 // here and one added there read the same key.
